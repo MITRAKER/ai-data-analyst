@@ -9,7 +9,7 @@ RUN := cd $(BACKEND) && uv run
 NPM := npm --prefix $(FRONTEND)
 
 .DEFAULT_GOAL := help
-.PHONY: help setup format lint typecheck jpl test security check run docker smoke clean \
+.PHONY: help setup format lint typecheck jpl test test-postgres security check run docker smoke clean \
 	web-setup web-check web-dev web-e2e up compose-smoke
 
 help: ## List the commands
@@ -36,6 +36,10 @@ jpl: ## The NASA/JPL Power of Ten checker
 
 test: ## The tests, with the 95% branch-coverage gate
 	$(RUN) pytest --cov --cov-report=term-missing
+
+test-postgres: ## The tests with a real Postgres server, which this starts and stops (needs Docker)
+	eval "$$(scripts/test-postgres.sh start)" && (cd $(BACKEND) && uv run pytest -m postgres); \
+		status=$$?; scripts/test-postgres.sh stop; exit $$status
 
 security: ## Known vulnerabilities in the locked dependencies (needs internet access)
 	cd $(BACKEND) && uv export --locked --no-emit-project --all-groups --format requirements-txt --quiet \

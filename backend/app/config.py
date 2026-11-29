@@ -19,7 +19,7 @@ def parse_dotenv(text: str) -> dict[str, str]:
         text: The contents of a .env file.
 
     Returns:
-        The keys and values, with surrounding quotes removed from each value.
+        The keys and values, each value without its surrounding pair of quotes.
     """
     values: dict[str, str] = {}
     for raw_line in text.splitlines():
@@ -27,10 +27,22 @@ def parse_dotenv(text: str) -> dict[str, str]:
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, _, value = line.partition("=")
-        key, value = key.strip(), value.strip().strip("\"'")
+        key, value = key.strip(), unquote_value(value.strip())
         if key and value:
             values[key] = value
     return values
+
+
+def unquote_value(value: str) -> str:
+    """A value without its one pair of surrounding quotes: 'a "b"' becomes a "b".
+
+    Only one pair, so that quotes that belong to the value stay, as in
+    POSTGRES_TABLES=crm."Customers".
+    """
+    quote = value[:1]
+    if quote in {"'", '"'} and len(value) > 1 and value.endswith(quote):
+        return value[1:-1]
+    return value
 
 
 def load_dotenv(paths: tuple[Path, ...] | None = None) -> None:

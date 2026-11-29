@@ -23,10 +23,12 @@ classifiers = [
 ]
 dependencies = [
     "anthropic>=2.12.0",
+    "certifi>=2026.10.23",
     "duckdb>=2.0.1",
     "fastapi>=0.165.0",
     "numpy>=2.5",
     "pandas>=3.1",
+    "psycopg[binary]>=3.3.9",
     "pydantic>=2.14.4",
     "python-multipart>=0.0.34",
     "uvicorn[standard]>=0.54",
@@ -184,6 +186,7 @@ minversion = "9.0"
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = ["-ra", "--strict-config", "--strict-markers"]
+markers = ["postgres: needs a Postgres server (start one with scripts/test-postgres.sh)"]
 filterwarnings = ["error"] # Power of Ten rule 10: a warning fails the test run
 xfail_strict = true
 
