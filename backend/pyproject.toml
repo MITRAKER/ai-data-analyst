@@ -55,7 +55,7 @@ dev = [
     "pytest-cov>=7.1",
     "ruff>=0.17.6",
     "shellcheck-py>=0.11", # pre-commit: lints the shell scripts in scripts/
-    "zizmor>=1.32", # pre-commit: finds security problems in the GitHub Actions files
+    "zizmor>=1.33.1", # pre-commit: finds security problems in the GitHub Actions files
 ]
 
 [tool.hatch.version]
