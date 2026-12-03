@@ -62,12 +62,17 @@ class ColumnInfo(TypedDict):
     type: str
 
 
-class DatasetInfo(TypedDict):
-    """What we know about a dataset: its schema, size and a few sample rows."""
+class DatasetSchema(TypedDict):
+    """Dataset name and typed columns, available without reading rows."""
 
     name: str
-    row_count: int
     columns: list[ColumnInfo]
+
+
+class DatasetInfo(DatasetSchema):
+    """Dataset description with size and a preview in addition to the schema."""
+
+    row_count: int
     sample: list[list[object]]
 
 
@@ -292,6 +297,14 @@ class QueryWatchdog(Watchdog):
         self._con.interrupt()
 
 
+def relation_columns(relation: duckdb.DuckDBPyRelation) -> list[ColumnInfo]:
+    """Read column metadata without evaluating the relation's rows."""
+    return [
+        ColumnInfo(name=name, type=str(kind))
+        for name, kind in zip(relation.columns, relation.types, strict=True)
+    ]
+
+
 class DataStore:
     """Holds the uploaded datasets in DuckDB and runs read-only SQL on them."""
 
@@ -346,6 +359,18 @@ class DataStore:
             ).fetchall()
         return [str(row[0]) for row in rows]
 
+    def _require_dataset(self, table: str) -> None:
+        """Keep the same unknown-dataset error for both description paths."""
+        if table not in self.list_tables():
+            raise DatasetError(f"Unknown dataset: {table}")
+
+    def describe_schema(self, table: str) -> DatasetSchema:
+        """Return selected table columns without counting or sampling data rows."""
+        self._require_dataset(table)
+        with self._lock:
+            relation = self._con.table(quote_identifier(table))
+            return DatasetSchema(name=table, columns=relation_columns(relation))
+
     def describe(self, table: str, sample_rows: int = 5) -> DatasetInfo:
         """Schema, row count and a few sample rows.
 
@@ -355,14 +380,10 @@ class DataStore:
             DatasetError: If there is no dataset with that name.
         """
         require(0 <= sample_rows <= MAX_SAMPLE_ROWS, f"sample_rows out of range: {sample_rows}")
-        if table not in self.list_tables():
-            raise DatasetError(f"Unknown dataset: {table}")
+        self._require_dataset(table)
         with self._lock:
             relation = self._con.table(quote_identifier(table))
-            columns = [
-                ColumnInfo(name=name, type=str(kind))
-                for name, kind in zip(relation.columns, relation.types, strict=True)
-            ]
+            columns = relation_columns(relation)
             counts = relation.aggregate("count(*)").fetchall()
             sample = relation.limit(sample_rows).df()
         require(len(counts) == 1, "count(*) must return one row")

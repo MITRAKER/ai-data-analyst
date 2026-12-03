@@ -21,6 +21,14 @@ Passing an explicit empty table list does not select every stored table and
 makes no model request. This is stateless question processing, not a complete
 conversation-memory policy or tenant authorization system.
 
+**Clarification from column metadata.** A recognized single-metric question
+about on-time delivery or paid-ad return can use a text-only request when the
+selected columns show both required inputs are absent. The backend supplies
+column names and types, skips data previews, and sends an empty tool list. An
+unexpected tool request ends the clarification without dispatch. Questions
+with possible input columns, multiple metrics, or unclear scope use the
+ordinary analysis flow.
+
 **Final numerical answer consistency.** A bounded evidence ledger records
 trusted selected-table row metadata, recognized date metadata, and typed values
 from successful structured SQL results. It also receives the structured result

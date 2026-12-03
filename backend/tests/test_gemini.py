@@ -119,6 +119,19 @@ def test_native_request_and_usage_contract() -> None:
     assert reply.usage.output_tokens == 5
 
 
+def test_schema_only_agent_request_omits_gemini_function_declarations(store: DataStore) -> None:
+    clarification = "Please provide paid-ad spend and attributed revenue for the requested period."
+    server = ScriptedTransport([reply_bytes([{"text": clarification}])])
+    agent = DataAnalystAgent(store, GeminiClient(server, GeminiSettings()))
+    question = "What was the actual return on advertising spend attributable to paid ads in 2025?"
+    events = list(agent.run(question, ["sales"]))
+    assert len(server.requests) == 1
+    assert len(server.timeouts) == 1
+    assert "tools" not in server.requests[0]
+    assert "Sample rows:" not in json.dumps(server.requests[0]["contents"])
+    assert [event["type"] for event in events] == ["answer"]
+
+
 def test_roundtrip_keeps_signed_parallel_calls_and_matching_results() -> None:
     parts: list[dict[str, object]] = [
         {"text": "Checking totals", "thought": True, "thoughtSignature": "signed-thought"},
