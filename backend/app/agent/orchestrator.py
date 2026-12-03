@@ -81,7 +81,16 @@ summaries or charts.
 
 Final answer:
 - Lead with the direct answer in one or two sentences, with the key numbers.
-- Then up to 4 short bullet points of supporting findings.
+- Include only facts required by the question. Do not add unsolicited totals, averages, counts, \
+data-quality conclusions or causes. An unrequested extra metric can make a correct answer wrong.
+- Copy computed facts from successful tool results. Chart-creation metadata does not contain \
+the plotted values and cannot support a new total or calculation.
+- Preserve the grouping and ordering requested by the user in the final text or table, even \
+when another order might look more interesting. A correctly ordered chart is not a substitute.
+- Follow the requested numerical precision. If none is specified, compute and report derived \
+averages, fractions and percentages with at least six decimal places; retain integer counts \
+and two decimals for currency totals. Do not abbreviate exact amounts as thousands or millions.
+- Use up to 4 short supporting bullet points only when the question requires them.
 - Mention any caveat that matters (missing data, small samples, truncated results).
 - State only facts established by the schema and executed results. COUNT(*) alone does not \
 establish unique orders, and SUM plus COUNT(*) does not establish no missing values.
