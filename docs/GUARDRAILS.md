@@ -37,6 +37,14 @@ non-finite values, oversized evidence/answers, empty answers, and incomplete
 model output are withheld. A nonnumeric missing-input clarification can be
 returned without executing SQL.
 
+**Restated filter cutoffs.** The answer can repeat a comparison such as
+`quantity at least 4` when the question and a successful scoped SQL query
+contain the same column, operator, and value. The check applies to the cutoff's
+position in that comparison. A separate number claimed as revenue or a count
+still needs result evidence. For a scoped `query_database` call over one table,
+the parser recognizes simple comparisons in WHERE, conditional SUM, and SUM
+with FILTER. More complex shapes use the ordinary numerical evidence check.
+
 The check is **numerical execution consistency**, not proof of metric meaning,
 row binding, or causal truth. A model can select the wrong business query or
 attach an observed number to an incorrect label and still pass a value-based

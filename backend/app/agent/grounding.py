@@ -12,7 +12,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, DecimalException, InvalidOperation, localcontext
+from itertools import islice
 from typing import Final
+
+from app.sql_filters import NumericFilter
 
 MAX_ANSWER_CHARS: Final = 20_000
 MAX_NUMERIC_CLAIMS: Final = 200
@@ -21,6 +24,7 @@ MAX_TOKEN_CHARS: Final = 64
 MIN_ROUNDING_PLACES: Final = 2
 DECIMAL_PRECISION: Final = 64
 MAX_NUMBER_EXPONENT: Final = 30
+MAX_FILTER_MENTIONS: Final = 32
 NUMERICAL_TOLERANCE: Final = Decimal("0.000001")
 PERCENT_SCALE: Final = Decimal(100)
 NUMBER: Final = re.compile(
@@ -46,6 +50,26 @@ ISO_DATE: Final = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 DATE_VALUE: Final = re.compile(r"\d{4}-\d{2}-\d{2}(?:T[\d:.+Z-]+)?")
 LIST_MARKER: Final = re.compile(r"(?m)^\s*(?:[-*]\s*)?\d+[.)]\s+")
 NONFINITE: Final = re.compile(r"\b(?:NaN|Infinity|Inf)\b", re.IGNORECASE)
+FILTER_TEXT: Final = re.compile(
+    r"\b(?P<column>[a-z_][a-z0-9_]{0,62})`?(?:\s+(?:of|is|was))?\s*"
+    r"(?P<operator>>=|<=|!=|<>|≥|≤|>|<|=|\bat\s+least\b|\bat\s+most\b|"
+    r"\b(?:greater|more|less|fewer)\s+than\b|\bequal\s+to\b)\s*"
+    r"(?P<value>[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?![\w]|[.,]\d)",
+    re.IGNORECASE,
+)
+FILTER_CURRENCY_SUFFIX: Final = re.compile(rf"^\s*(?:{CURRENCIES})\b", re.IGNORECASE)
+FILTER_OPERATORS: Final = (
+    ("at least", ">="),
+    ("≥", ">="),
+    ("at most", "<="),
+    ("≤", "<="),
+    ("greater than", ">"),
+    ("more than", ">"),
+    ("less than", "<"),
+    ("fewer than", "<"),
+    ("equal to", "="),
+    ("<>", "!="),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +134,46 @@ def parsed_claim(match: re.Match[str], suffix: str) -> Decimal:
     return value
 
 
+def filter_operator(text: str) -> str:
+    """Normalize familiar comparison phrases to the SQL operator."""
+    operator = " ".join(text.lower().split())
+    for spelling, canonical in FILTER_OPERATORS:
+        if operator == spelling:
+            return canonical
+    return operator
+
+
+def filter_mentions(text: str) -> dict[tuple[int, int], NumericFilter]:
+    """Find plain numeric comparisons and retain each cutoff's exact text span."""
+    if len(text) > MAX_ANSWER_CHARS:
+        return {}
+    mentions: dict[tuple[int, int], NumericFilter] = {}
+    for match in islice(FILTER_TEXT.finditer(text), MAX_FILTER_MENTIONS):
+        token = match.group("value")
+        suffix = text[match.end() :]
+        if (
+            len(token) > MAX_TOKEN_CHARS
+            or PERCENT_SUFFIX.match(suffix)
+            or WORD_SCALE.match(suffix)
+            or FILTER_CURRENCY_SUFFIX.match(suffix)
+        ):
+            continue
+        mentions[match.span("value")] = NumericFilter(
+            match.group("column").casefold(),
+            filter_operator(match.group("operator")),
+            Decimal(token.replace(",", "")),
+        )
+    return mentions
+
+
+def separate_currency(text: str) -> str:
+    """Separate currency codes without moving numeric text spans."""
+    chars = list(text)
+    for match in CURRENCY_ADJACENCY.finditer(text):
+        chars[match.start() : match.end()] = " " * len(match.group())
+    return "".join(chars)
+
+
 @dataclass(slots=True)
 class EvidenceLedger:
     """Per-run bounded facts from selected schema and successful SQL payloads."""
@@ -119,6 +183,8 @@ class EvidenceLedger:
     cells: int = 0
     overflow: bool = False
     truncated: bool = False
+    requested_filters: frozenset[NumericFilter] = frozenset()
+    verified_filters: set[NumericFilter] = field(default_factory=set)
 
     def observe_value(self, value: object) -> None:
         """Record one typed cell within the evidence bound."""
@@ -159,7 +225,13 @@ class EvidenceLedger:
             if self.overflow:
                 break
 
-    def observe_result(self, display: Mapping[str, object], *, is_error: bool) -> None:
+    def observe_result(
+        self,
+        display: Mapping[str, object],
+        *,
+        is_error: bool,
+        filters: tuple[NumericFilter, ...] = (),
+    ) -> None:
         """Accept successful structured SQL results; ignore stdout/error strings."""
         if is_error:
             return
@@ -169,6 +241,7 @@ class EvidenceLedger:
         self.truncated = self.truncated or payload.get("truncated") is True
         rows = payload.get("rows")
         if isinstance(rows, list):
+            self.verified_filters.update(self.requested_filters.intersection(filters))
             self.observe_value(len(rows))
             for row in rows[:MAX_EVIDENCE_CELLS]:
                 if isinstance(row, list):
@@ -198,9 +271,21 @@ class EvidenceLedger:
                 "unsupported_date", "The answer includes a date not verified by results."
             )
         normalized = NUMERIC_UNDERSCORE.sub("", LIST_MARKER.sub("", ISO_DATE.sub("", text)))
-        return self._check_numbers(CURRENCY_ADJACENCY.sub(" ", normalized))
+        allowed_spans = (
+            {
+                span
+                for span, mention in filter_mentions(normalized).items()
+                if mention in self.verified_filters
+            }
+            if self.verified_filters
+            else set()
+        )
+        # Keep indices aligned with the filter spans when separating currency codes.
+        return self._check_numbers(separate_currency(normalized), allowed_spans)
 
-    def _check_numbers(self, normalized: str) -> GroundingDecision:
+    def _check_numbers(
+        self, normalized: str, filter_spans: set[tuple[int, int]]
+    ) -> GroundingDecision:
         """Validate a bounded set of scalar claims after date/list normalization."""
         for count, match in enumerate(NUMBER.finditer(normalized), start=1):
             if count > MAX_NUMERIC_CLAIMS or len(match.group()) > MAX_TOKEN_CHARS:
@@ -212,6 +297,8 @@ class EvidenceLedger:
                 return blocked("number_range", "A numeric claim exceeds the supported range.")
             if abs(claim.adjusted()) > MAX_NUMBER_EXPONENT:
                 return blocked("number_range", "A numeric claim exceeds the supported range.")
+            if match.span() in filter_spans:
+                continue
             percent = PERCENT_SUFFIX.match(suffix) is not None
             if not self.supports(claim, percent=percent):
                 return blocked(

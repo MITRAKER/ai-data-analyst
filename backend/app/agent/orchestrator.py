@@ -50,7 +50,7 @@ from app.agent.events import (
     ToolResultEvent,
     error_event,
 )
-from app.agent.grounding import EvidenceLedger
+from app.agent.grounding import EvidenceLedger, filter_mentions
 from app.agent.llm import LLMClient, LLMError
 from app.agent.tools import ToolExecutor, ToolOutcome, tool_definitions
 from app.datastore import DataStore
@@ -234,7 +234,7 @@ class DataAnalystAgent:
     def _new_state(self, question: str, names: list[str]) -> RunState:
         """Seed evidence only from the selected datasets and trusted metadata."""
         budget = RunBudget(self._limits)
-        evidence = EvidenceLedger()
+        evidence = EvidenceLedger(requested_filters=frozenset(filter_mentions(question).values()))
         schema = build_schema_context(self._store, names)
         for name in names:
             evidence.observe_schema(self._store.describe(name, sample_rows=3))
@@ -299,7 +299,9 @@ class DataAnalystAgent:
         except GuardrailViolation as exc:
             return ToolOutcome(public_error(str(exc)), is_error=True)
         outcome = state.tools.execute(block.name, block.input)
-        state.evidence.observe_result(outcome.display, is_error=outcome.is_error)
+        state.evidence.observe_result(
+            outcome.display, is_error=outcome.is_error, filters=outcome.filters
+        )
         try:
             state.budget.checkpoint()
         except GuardrailViolation as exc:

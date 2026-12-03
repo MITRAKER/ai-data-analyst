@@ -26,6 +26,7 @@ import duckdb
 import pandas as pd
 
 from app.invariants import require
+from app.sql_filters import NumericFilter, extract_numeric_filters
 from app.sql_guard import UnsafeSQLError, ensure_read_only
 from app.watchdog import Watchdog
 
@@ -372,7 +373,12 @@ class DataStore:
         )
 
     def query_df(
-        self, sql: str, max_rows: int, *, allowed_tables: Sequence[str] | None = None
+        self,
+        sql: str,
+        max_rows: int,
+        *,
+        allowed_tables: Sequence[str] | None = None,
+        observed_filters: list[NumericFilter] | None = None,
     ) -> tuple[pd.DataFrame, bool]:
         """Run one read-only SELECT and return (rows, truncated).
 
@@ -386,12 +392,13 @@ class DataStore:
         """
         require(0 < max_rows <= MAX_RESULT_ROWS, f"max_rows out of range: {max_rows}")
         cleaned = ensure_read_only(sql)
+        tree: dict[str, object] | None = None
         with self._lock:
             watchdog = QueryWatchdog(self._con, self._timeout_s)
             watchdog.start()
             try:
                 if allowed_tables is not None:
-                    self._ensure_selected_scope(cleaned, allowed_tables)
+                    tree = self._ensure_selected_scope(cleaned, allowed_tables)
                 # Ask for one extra row so we can tell the caller the result was cut off.
                 df = self._con.sql(cleaned).limit(max_rows + 1).df()
             except duckdb.InterruptException as exc:
@@ -404,9 +411,11 @@ class DataStore:
                 raise UnsafeSQLError(f"SQL error: {exc}") from exc
             finally:
                 _ = watchdog.finish()
+        if observed_filters is not None and tree is not None:
+            observed_filters.extend(extract_numeric_filters(tree))
         return df.head(max_rows), len(df) > max_rows
 
-    def _ensure_selected_scope(self, sql: str, allowed_tables: Sequence[str]) -> None:
+    def _ensure_selected_scope(self, sql: str, allowed_tables: Sequence[str]) -> dict[str, object]:
         """Check native references before binding or executing any model-written SQL.
 
         Called with the datastore lock held. Native parsing rejects dynamic
@@ -436,12 +445,20 @@ class DataStore:
         if not allowed.issubset(known):
             raise UnsafeSQLError("Selected scope contains an unknown or unsupported dataset.")
         validate_scope_tree(tree, allowed, row[1].casefold())
+        return tree
 
     def run_query(
-        self, sql: str, max_rows: int, *, allowed_tables: Sequence[str] | None = None
+        self,
+        sql: str,
+        max_rows: int,
+        *,
+        allowed_tables: Sequence[str] | None = None,
+        observed_filters: list[NumericFilter] | None = None,
     ) -> QueryPayload:
         """Run one read-only SELECT and return the result in a JSON-ready shape."""
-        df, truncated = self.query_df(sql, max_rows, allowed_tables=allowed_tables)
+        df, truncated = self.query_df(
+            sql, max_rows, allowed_tables=allowed_tables, observed_filters=observed_filters
+        )
         return QueryPayload(
             columns=[str(c) for c in df.columns],
             rows=records(df),

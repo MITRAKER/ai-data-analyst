@@ -33,6 +33,7 @@ from app.agent.charts import (
 from app.agent.sandbox import DEFAULT_LIMITS, SandboxError, SandboxLimits, run_python
 from app.datastore import DataStore, QueryPayload, records
 from app.invariants import require
+from app.sql_filters import NumericFilter
 from app.sql_guard import UnsafeSQLError
 
 MAX_SQL_ROWS_FOR_AGENT: Final = 100  # what Claude sees from query_database
@@ -56,6 +57,7 @@ class ToolOutcome:
     is_error: bool = False
     chart: Chart | None = None
     display: dict[str, object] = field(default_factory=dict)  # extra info for the UI
+    filters: tuple[NumericFilter, ...] = ()
 
 
 def tool_definitions() -> list[BetaToolParam]:
@@ -207,10 +209,12 @@ class ToolExecutor:
                 return ToolOutcome(f"Unknown tool: {name}", is_error=True)
 
     def _query_database(self, tool_input: Mapping[str, object]) -> ToolOutcome:
+        observed_filters: list[NumericFilter] = []
         payload = self._store.run_query(
             text_input(tool_input, "sql"),
             MAX_SQL_ROWS_FOR_AGENT,
             allowed_tables=self._allowed_tables,
+            observed_filters=observed_filters,
         )
         require(len(payload["rows"]) <= MAX_SQL_ROWS_FOR_AGENT, "the store returned too many rows")
         if payload["truncated"]:
@@ -218,7 +222,9 @@ class ToolExecutor:
                 f"Only the first {MAX_SQL_ROWS_FOR_AGENT} rows are shown. "
                 "Aggregate in SQL if you need the whole picture."
             )
-        return ToolOutcome(json.dumps(payload), display={"result": payload})
+        return ToolOutcome(
+            json.dumps(payload), display={"result": payload}, filters=tuple(observed_filters)
+        )
 
     def _run_python(self, tool_input: Mapping[str, object]) -> ToolOutcome:
         sql, code = text_input(tool_input, "sql"), text_input(tool_input, "code")
