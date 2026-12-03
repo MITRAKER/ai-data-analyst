@@ -7,6 +7,7 @@ import json
 import pytest
 
 from app.agent.events import AgentEvent
+from app.agent.grounding import EvidenceLedger, GroundingDecision
 from app.agent.llm import LLMError
 from app.agent.orchestrator import (
     MAX_TOOL_CALLS_PER_STEP,
@@ -145,7 +146,7 @@ def test_too_many_tool_calls_in_one_step_are_skipped(store: DataStore) -> None:
 
 def test_agent_stops_after_max_steps(store: DataStore) -> None:
     loop = [
-        reply(tool_use(f"t{i}", "query_database", sql="SELECT 1", purpose="x")) for i in range(3)
+        reply(tool_use(f"t{i}", "query_database", sql=f"SELECT {i}", purpose="x")) for i in range(3)
     ]
     events = list(DataAnalystAgent(store, FakeLLM(loop), max_steps=3).run("q"))
     final = events[-1]
@@ -173,12 +174,55 @@ def test_llm_error_is_reported(store: DataStore) -> None:
     assert events == [{"type": "error", "message": "Could not reach the Claude API.", "charts": []}]
 
 
-def test_cut_off_answer_says_so(store: DataStore) -> None:
+def test_cut_off_answer_is_withheld(store: DataStore) -> None:
     events = run(store, FakeLLM([reply(text("Partial"), stop="max_tokens")]))
     final = events[-1]
+    assert final["type"] == "error"
+    assert "cut off" in final["message"]
+    assert final.get("guardrail_code") == "incomplete_answer"
+
+
+@pytest.mark.parametrize("enforce_grounding", [True, False])
+def test_deadline_is_rechecked_after_streamed_narration(
+    store: DataStore, monkeypatch: pytest.MonkeyPatch, enforce_grounding: bool
+) -> None:
+    clock = [0.0]
+    monkeypatch.setattr("app.agent.budgets.time.monotonic", lambda: clock[0])
+    llm = FakeLLM([reply(thinking("Review the evidence."), text("Done."), stop="end_turn")])
+    events = DataAnalystAgent(store, llm, enforce_grounding=enforce_grounding).run("q")
+    assert next(events)["type"] == "thinking"
+    clock[0] = 46.0
+    final = list(events)[-1]
+    assert final["type"] == "error"
+    assert final.get("guardrail_code") == "deadline"
+
+
+def test_deadline_is_rechecked_after_grounding(
+    store: DataStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [0.0]
+    monkeypatch.setattr("app.agent.budgets.time.monotonic", lambda: clock[0])
+
+    def slow_check(_self: EvidenceLedger, _answer: str) -> GroundingDecision:
+        clock[0] = 46.0
+        return GroundingDecision(True)
+
+    monkeypatch.setattr(EvidenceLedger, "check", slow_check)
+    final = run(store, FakeLLM([reply(text("Done."), stop="end_turn")]))[-1]
+    assert final["type"] == "error"
+    assert final.get("guardrail_code") == "deadline"
+
+
+def test_truncated_evidence_appends_visible_caveat(store: DataStore) -> None:
+    llm = FakeLLM(
+        [
+            reply(tool_use("t", "query_database", sql="SELECT revenue FROM sales", purpose="")),
+            reply(text("Review the returned rows."), stop="end_turn"),
+        ]
+    )
+    final = run(store, llm)[-1]
     assert final["type"] == "answer"
-    assert final["text"].startswith("Partial")
-    assert "cut off" in final["text"]
+    assert "truncated" in final["text"]
 
 
 def test_pause_turn_continues_the_conversation(store: DataStore) -> None:

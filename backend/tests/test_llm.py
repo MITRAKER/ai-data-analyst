@@ -138,3 +138,63 @@ def test_settings_are_checked() -> None:
         _ = ClaudeSettings(model=" ")
     with pytest.raises(InvariantError, match="max_tokens must be positive"):
         _ = ClaudeSettings(max_tokens=0)
+
+
+def test_bounded_claude_uses_native_options_and_omits_server_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = Recorder()
+    client = server.client(ClaudeSettings(max_tokens=100))
+    original = client._sdk.with_options
+    options_seen: list[tuple[float, int]] = []
+
+    def bounded_options(*, timeout: float, max_retries: int) -> anthropic.Anthropic:
+        options_seen.append((timeout, max_retries))
+        return original(timeout=timeout, max_retries=max_retries)
+
+    monkeypatch.setattr(client._sdk, "with_options", bounded_options)
+    reply = client.create_message_bounded(
+        "s",
+        [{"role": "user", "content": "hi"}],
+        [],
+        timeout_s=2.5,
+        max_output_tokens=7,
+    )
+    assert reply.stop_reason == "end_turn"
+    assert options_seen == [(2.5, 0)]
+    assert len(server.requests) == 1
+    body = json.loads(server.requests[0].content)
+    assert body["max_tokens"] == 7
+    assert "fallbacks" not in body
+    assert FALLBACK_BETA not in server.requests[0].headers.get("anthropic-beta", "")
+
+
+def test_bounded_claude_disables_existing_sdk_retries_and_sanitizes_error() -> None:
+    server = Recorder(500, {"error": {"type": "api_error", "message": "secret-test-key"}})
+    sdk = anthropic.Anthropic(
+        api_key="test-key",
+        http_client=httpx2.Client(transport=httpx2.MockTransport(server.handle)),
+        max_retries=2,
+    )
+    client = ClaudeClient(sdk, ClaudeSettings())
+    with pytest.raises(LLMError, match=r"Claude API error \(500\)\.") as found:
+        _ = client.create_message_bounded(
+            "s",
+            [{"role": "user", "content": "hi"}],
+            [],
+            timeout_s=2,
+            max_output_tokens=10,
+        )
+    assert "secret-test-key" not in str(found.value)
+    assert len(server.requests) == 1
+    assert sdk.max_retries == 2
+
+
+def test_bounded_claude_respects_smaller_settings_and_validates_allowance() -> None:
+    server = Recorder()
+    client = server.client(ClaudeSettings(max_tokens=5))
+    _ = client.create_message_bounded("s", [], [], timeout_s=1, max_output_tokens=100)
+    assert json.loads(server.requests[0].content)["max_tokens"] == 5
+    with pytest.raises(InvariantError, match="timeout"):
+        _ = client.create_message_bounded("s", [], [], timeout_s=0, max_output_tokens=10)
+    assert len(server.requests) == 1

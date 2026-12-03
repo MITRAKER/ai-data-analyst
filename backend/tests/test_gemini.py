@@ -8,6 +8,7 @@ import json
 import pytest
 from anthropic.types.beta import BetaMessageParam
 
+from app.agent.contracts import BoundedLLMClient
 from app.agent.gemini import (
     DEFAULT_GEMINI_MODEL,
     GEMINI_HOST,
@@ -47,10 +48,15 @@ class ScriptedTransport:
     def __init__(self, replies: list[bytes]) -> None:
         self.replies = replies
         self.requests: list[dict[str, object]] = []
+        self.timeouts: list[float] = []
 
     def generate(self, payload: dict[str, object]) -> bytes:
         self.requests.append(payload)
         return self.replies[len(self.requests) - 1]
+
+    def generate_bounded(self, payload: dict[str, object], *, timeout_s: float) -> bytes:
+        self.timeouts.append(timeout_s)
+        return self.generate(payload)
 
 
 class FakeResponse:
@@ -81,10 +87,15 @@ class FakeConnection:
         self.closed = True
 
 
-def fake_http(monkeypatch: pytest.MonkeyPatch, connection: FakeConnection) -> None:
+def fake_http(
+    monkeypatch: pytest.MonkeyPatch,
+    connection: FakeConnection,
+    *,
+    expected_timeout: float = REQUEST_TIMEOUT_S,
+) -> None:
     def connect(host: str, timeout: float) -> FakeConnection:
         assert host == GEMINI_HOST
-        assert timeout == REQUEST_TIMEOUT_S
+        assert timeout == expected_timeout
         return connection
 
     monkeypatch.setattr(http.client, "HTTPSConnection", connect)
@@ -358,3 +369,65 @@ def test_history_plain_blocks_and_unmatched_tools() -> None:
 def test_unsupported_history_is_not_silently_dropped(message: BetaMessageParam) -> None:
     with pytest.raises(LLMError, match="Unsupported"):
         _ = history([message])
+
+
+@pytest.mark.parametrize(("requested", "expected"), [(7, 7), (500, 123)])
+def test_bounded_client_passes_timeout_and_clamps_output_to_settings(
+    requested: int, expected: int
+) -> None:
+    server = ScriptedTransport([reply_bytes([{"text": "Done"}])])
+    client = GeminiClient(server, GeminiSettings(max_tokens=123))
+    assert isinstance(client, BoundedLLMClient)
+    reply = client.create_message_bounded(
+        "system",
+        [{"role": "user", "content": "hi"}],
+        [],
+        timeout_s=2.5,
+        max_output_tokens=requested,
+    )
+    assert reply.stop_reason == "end_turn"
+    assert server.timeouts == [2.5]
+    assert server.requests[0]["generationConfig"] == {
+        "maxOutputTokens": expected,
+        "candidateCount": 1,
+    }
+
+
+@pytest.mark.parametrize(("timeout", "expected"), [(2.5, 2.5), (120.0, REQUEST_TIMEOUT_S)])
+def test_native_bounded_transport_applies_remaining_socket_timeout(
+    monkeypatch: pytest.MonkeyPatch, timeout: float, expected: float
+) -> None:
+    connection = FakeConnection(FakeResponse(200, b"{}"))
+    fake_http(monkeypatch, connection, expected_timeout=expected)
+    assert GeminiHTTPTransport("test", "model").generate_bounded({}, timeout_s=timeout) == b"{}"
+    assert len(connection.requests) == 1
+    assert connection.closed
+
+
+def test_bounded_client_refuses_a_transport_without_native_timeout() -> None:
+    class UnboundedTransport:
+        def generate(self, payload: dict[str, object]) -> bytes:
+            _ = payload
+            pytest.fail("The unbounded transport must never be called.")
+
+    client = GeminiClient(UnboundedTransport(), GeminiSettings())
+    with pytest.raises(LLMError, match="does not support bounded"):
+        _ = client.create_message_bounded("s", [], [], timeout_s=1, max_output_tokens=10)
+
+
+@pytest.mark.parametrize("timeout", [0.0, -1.0, float("nan"), float("inf")])
+def test_bounded_client_rejects_invalid_timeout_before_transport(timeout: float) -> None:
+    server = ScriptedTransport([])
+    client = GeminiClient(server, GeminiSettings())
+    with pytest.raises(InvariantError, match="timeout"):
+        _ = client.create_message_bounded("s", [], [], timeout_s=timeout, max_output_tokens=10)
+    assert server.requests == []
+
+
+@pytest.mark.parametrize("cap", [0, -1, True])
+def test_bounded_client_rejects_invalid_output_cap_before_transport(cap: int) -> None:
+    server = ScriptedTransport([])
+    client = GeminiClient(server, GeminiSettings())
+    with pytest.raises(InvariantError, match="output cap"):
+        _ = client.create_message_bounded("s", [], [], timeout_s=1, max_output_tokens=cap)
+    assert server.requests == []

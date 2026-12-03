@@ -19,7 +19,7 @@ from typing import Final, Literal
 import anthropic
 from anthropic.types.beta import BetaMessage, BetaMessageParam, BetaToolParam
 
-from app.agent.contracts import AgentConfigError, LLMClient, LLMError
+from app.agent.contracts import AgentConfigError, LLMClient, LLMError, validate_request_bounds
 from app.agent.gemini import gemini_client_from_env
 from app.invariants import require
 
@@ -107,6 +107,43 @@ class ClaudeClient:
             raise LLMError("Rate limited by the Claude API. Try again shortly.") from exc
         except anthropic.APIStatusError as exc:
             raise LLMError(f"Claude API error ({exc.status_code}): {exc.message}") from exc
+        except anthropic.APIConnectionError as exc:
+            raise LLMError("Could not reach the Claude API.") from exc
+        return reply
+
+    def create_message_bounded(
+        self,
+        system: str,
+        messages: list[BetaMessageParam],
+        tools: list[BetaToolParam],
+        *,
+        timeout_s: float,
+        max_output_tokens: int,
+    ) -> BetaMessage:
+        """Apply native request bounds, with no SDK retries or server fallback.
+
+        The HTTP timeout bounds blocking operations, not the whole synchronous
+        run. Its caller also enforces the monotonic run deadline after a reply.
+        """
+        validate_request_bounds(timeout_s, max_output_tokens)
+        bounded = self._sdk.with_options(timeout=min(timeout_s, REQUEST_TIMEOUT_S), max_retries=0)
+        try:
+            reply = bounded.beta.messages.create(
+                model=self._settings.model,
+                max_tokens=min(self._settings.max_tokens, max_output_tokens),
+                system=system,
+                tools=tools,
+                messages=messages,
+                thinking={"type": "adaptive", "display": "summarized"},
+                output_config={"effort": self._settings.effort},
+                cache_control={"type": "ephemeral"},
+            )
+        except anthropic.AuthenticationError as exc:
+            raise LLMError("Invalid or missing ANTHROPIC_API_KEY.") from exc
+        except anthropic.RateLimitError as exc:
+            raise LLMError("Rate limited by the Claude API. Try again shortly.") from exc
+        except anthropic.APIStatusError as exc:
+            raise LLMError(f"Claude API error ({exc.status_code}).") from exc
         except anthropic.APIConnectionError as exc:
             raise LLMError("Could not reach the Claude API.") from exc
         return reply

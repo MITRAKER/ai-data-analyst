@@ -10,17 +10,18 @@ from __future__ import annotations
 
 import http.client
 import json
+import math
 import os
 import re
 from dataclasses import dataclass
 from http import HTTPStatus
-from typing import Final, Protocol
+from typing import Final, Protocol, runtime_checkable
 from uuid import uuid4
 
 from anthropic.types.beta import BetaMessage, BetaMessageParam, BetaToolParam
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from app.agent.contracts import AgentConfigError, LLMError
+from app.agent.contracts import AgentConfigError, LLMError, validate_request_bounds
 from app.invariants import require
 
 DEFAULT_GEMINI_MODEL: Final = "gemini-3.5-flash-lite"
@@ -55,6 +56,15 @@ class GeminiTransport(Protocol):
         ...
 
 
+@runtime_checkable
+class BoundedGeminiTransport(Protocol):
+    """A transport that applies a native per-request blocking-operation timeout."""
+
+    def generate_bounded(self, payload: dict[str, object], *, timeout_s: float) -> bytes:
+        """Send one request with its remaining native timeout."""
+        ...
+
+
 def status_error(status: int) -> LLMError:
     """Map provider failures without exposing response bodies or credentials."""
     if status in {HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN}:
@@ -76,7 +86,14 @@ class GeminiHTTPTransport:
 
     def generate(self, payload: dict[str, object]) -> bytes:
         """Read a size-limited response and translate transport failures."""
-        connection = http.client.HTTPSConnection(GEMINI_HOST, timeout=REQUEST_TIMEOUT_S)
+        return self.generate_bounded(payload, timeout_s=REQUEST_TIMEOUT_S)
+
+    def generate_bounded(self, payload: dict[str, object], *, timeout_s: float) -> bytes:
+        """Apply a socket timeout without claiming hard wall-clock preemption."""
+        require(math.isfinite(timeout_s) and timeout_s > 0, "request timeout must be positive")
+        connection = http.client.HTTPSConnection(
+            GEMINI_HOST, timeout=min(timeout_s, REQUEST_TIMEOUT_S)
+        )
         try:
             connection.request(
                 "POST",
@@ -294,6 +311,36 @@ class GeminiClient:
         self, system: str, messages: list[BetaMessageParam], tools: list[BetaToolParam]
     ) -> BetaMessage:
         """Generate one reply without automatically executing or retrying tools."""
+        payload = self._payload(system, messages, tools, self._settings.max_tokens)
+        return translated_reply(self._transport.generate(payload), self._settings)
+
+    def create_message_bounded(
+        self,
+        system: str,
+        messages: list[BetaMessageParam],
+        tools: list[BetaToolParam],
+        *,
+        timeout_s: float,
+        max_output_tokens: int,
+    ) -> BetaMessage:
+        """Apply the run's native timeout/output allowance without retries."""
+        validate_request_bounds(timeout_s, max_output_tokens)
+        if not isinstance(self._transport, BoundedGeminiTransport):
+            raise LLMError("Gemini transport does not support bounded requests.")
+        cap = min(self._settings.max_tokens, max_output_tokens)
+        payload = self._payload(system, messages, tools, cap)
+        data = self._transport.generate_bounded(payload, timeout_s=timeout_s)
+        return translated_reply(data, self._settings)
+
+    def _payload(
+        self,
+        system: str,
+        messages: list[BetaMessageParam],
+        tools: list[BetaToolParam],
+        max_output_tokens: int,
+    ) -> dict[str, object]:
+        """Build the same native payload for regular and bounded calls."""
+        require(max_output_tokens > 0, "output cap must be positive")
         declarations = [
             {
                 "name": tool["name"],
@@ -305,11 +352,11 @@ class GeminiClient:
         payload: dict[str, object] = {
             "contents": history(messages),
             "systemInstruction": {"parts": [{"text": system}]},
-            "generationConfig": {"maxOutputTokens": self._settings.max_tokens, "candidateCount": 1},
+            "generationConfig": {"maxOutputTokens": max_output_tokens, "candidateCount": 1},
         }
         if declarations:
             payload["tools"] = [{"functionDeclarations": declarations}]
-        return translated_reply(self._transport.generate(payload), self._settings)
+        return payload
 
 
 def gemini_client_from_env() -> GeminiClient:

@@ -10,7 +10,7 @@ NPM := npm --prefix $(FRONTEND)
 
 .DEFAULT_GOAL := help
 .PHONY: help setup format lint typecheck jpl test security check run docker smoke clean \
-	web-setup web-check web-dev web-e2e up compose-smoke
+	web-setup web-check web-dev web-e2e up compose-smoke safety-harness
 
 help: ## List the commands
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} {printf "  make %-14s %s\n", $$1, $$2}'
@@ -42,6 +42,9 @@ security: ## Known vulnerabilities in the locked dependencies (needs internet ac
 		| uv run pip-audit --strict --require-hashes --disable-pip --progress-spinner off -r /dev/stdin
 
 check: lint typecheck jpl test ## Every check that CI runs on the backend code
+
+safety-harness: ## Exercise enforced guardrails with adversarial replies; no API key or spend
+	$(RUN) python -m evals.safety_harness --output ../artifacts/safety-harness.json
 
 run: ## Start the development server on http://localhost:8000
 	$(RUN) uvicorn app.main:app --reload

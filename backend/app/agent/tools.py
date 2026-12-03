@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Final
 
@@ -31,7 +31,7 @@ from app.agent.charts import (
     parse_chart_type,
 )
 from app.agent.sandbox import DEFAULT_LIMITS, SandboxError, SandboxLimits, run_python
-from app.datastore import DataStore
+from app.datastore import DataStore, QueryPayload, records
 from app.invariants import require
 from app.sql_guard import UnsafeSQLError
 
@@ -164,11 +164,22 @@ def text_input(tool_input: Mapping[str, object], key: str) -> str:
 
 
 class ToolExecutor:
-    """Runs the tools Claude asks for, against one DataStore."""
+    """Run model-requested tools within an optional immutable dataset scope.
 
-    def __init__(self, store: DataStore, limits: SandboxLimits = DEFAULT_LIMITS) -> None:
+    None preserves standalone access to the store. The orchestrator supplies
+    the selected datasets per analysis; this is not tenant authentication.
+    """
+
+    def __init__(
+        self,
+        store: DataStore,
+        limits: SandboxLimits = DEFAULT_LIMITS,
+        *,
+        allowed_tables: Sequence[str] | None = None,
+    ) -> None:
         self._store = store
         self._limits = limits
+        self._allowed_tables = None if allowed_tables is None else tuple(allowed_tables)
 
     def execute(self, name: str, tool_input: Mapping[str, object]) -> ToolOutcome:
         """Run one tool. Never raises: every failure becomes an error outcome for Claude."""
@@ -196,7 +207,11 @@ class ToolExecutor:
                 return ToolOutcome(f"Unknown tool: {name}", is_error=True)
 
     def _query_database(self, tool_input: Mapping[str, object]) -> ToolOutcome:
-        payload = self._store.run_query(text_input(tool_input, "sql"), MAX_SQL_ROWS_FOR_AGENT)
+        payload = self._store.run_query(
+            text_input(tool_input, "sql"),
+            MAX_SQL_ROWS_FOR_AGENT,
+            allowed_tables=self._allowed_tables,
+        )
         require(len(payload["rows"]) <= MAX_SQL_ROWS_FOR_AGENT, "the store returned too many rows")
         if payload["truncated"]:
             payload["note"] = (
@@ -207,7 +222,9 @@ class ToolExecutor:
 
     def _run_python(self, tool_input: Mapping[str, object]) -> ToolOutcome:
         sql, code = text_input(tool_input, "sql"), text_input(tool_input, "code")
-        df, truncated = self._store.query_df(sql, MAX_ROWS_FOR_CODE)
+        df, truncated = self._store.query_df(
+            sql, MAX_ROWS_FOR_CODE, allowed_tables=self._allowed_tables
+        )
         require(len(df) <= MAX_ROWS_FOR_CODE, "the store returned too many rows")
         result = run_python(code, df, self._limits)
         text = result.stdout if result.ok else f"{result.stdout}\nERROR:\n{result.error}".strip()
@@ -223,7 +240,9 @@ class ToolExecutor:
             color=text_input(tool_input, "color"),
             title=text_input(tool_input, "title"),
         )
-        df, truncated = self._store.query_df(text_input(tool_input, "sql"), MAX_CHART_POINTS)
+        df, truncated = self._store.query_df(
+            text_input(tool_input, "sql"), MAX_CHART_POINTS, allowed_tables=self._allowed_tables
+        )
         require(len(df) <= MAX_CHART_POINTS, "the store returned too many rows")
         missing = _missing_columns(df, request)
         if missing:
@@ -236,6 +255,14 @@ class ToolExecutor:
         return ToolOutcome(
             f"Chart '{request.title}' created with {len(df)} rows{note} and shown to the user.",
             chart=chart,
+            display={
+                "result": QueryPayload(
+                    columns=[str(column) for column in df.columns],
+                    rows=records(df),
+                    row_count=len(df),
+                    truncated=truncated,
+                )
+            },
         )
 
 

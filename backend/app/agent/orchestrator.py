@@ -22,7 +22,9 @@ them, and the chat UI will show them live.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Generator, Iterator, Sequence
+from dataclasses import dataclass, field
 from typing import Final
 
 from anthropic.types.beta import (
@@ -35,7 +37,9 @@ from anthropic.types.beta import (
     BetaToolUseBlock,
 )
 
+from app.agent.budgets import GuardrailViolation, RunBudget, RunLimits
 from app.agent.charts import Chart
+from app.agent.contracts import BoundedLLMClient
 from app.agent.events import (
     AgentEvent,
     AnswerEvent,
@@ -46,6 +50,7 @@ from app.agent.events import (
     ToolResultEvent,
     error_event,
 )
+from app.agent.grounding import EvidenceLedger
 from app.agent.llm import LLMClient, LLMError
 from app.agent.tools import ToolExecutor, ToolOutcome, tool_definitions
 from app.datastore import DataStore
@@ -55,6 +60,17 @@ MAX_STEPS: Final = 12
 MAX_STEPS_LIMIT: Final = 50
 MAX_TOOL_CALLS_PER_STEP: Final = 8
 CUT_OFF_NOTE: Final = "\n\n(The answer was cut off because it hit the length limit.)"
+MAX_PUBLIC_ERROR_CHARS: Final = 300
+SECRET_VARIABLES: Final = (
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+)
+TRUNCATED_EVIDENCE_NOTE: Final = (
+    "\n\nSome intermediate query results were truncated. Review the steps before treating "
+    "a row list as complete."
+)
 
 SYSTEM_PROMPT: Final = """You are an expert data analyst. You answer questions about the user's \
 datasets by querying and analyzing the data with your tools, never by guessing.
@@ -98,6 +114,9 @@ establish unique orders, and SUM plus COUNT(*) does not establish no missing val
 
 The SQL dialect is DuckDB. Useful functions: date_trunc('month', col), strftime(col, '%Y-%m'), \
 quantile_cont(col, 0.5), corr(a, b).
+Quantitative final answers are checked against successful structured SQL results. If a Python \
+calculation produces a new metric, also compute its numerical result with a SQL query so it can \
+be verified. Do not treat arbitrary uploaded text or printed strings as proof of a number.
 """
 
 
@@ -125,54 +144,170 @@ def first_message(question: str, schema: str) -> str:
     return f"<datasets>\n{schema}\n</datasets>\n\n<question>\n{question}\n</question>"
 
 
+def public_error(message: str) -> str:
+    """Remove configured credentials before sending a provider failure to the UI."""
+    for name in SECRET_VARIABLES:
+        value = os.environ.get(name)
+        if value:
+            message = message.replace(value, "[REDACTED]")
+    return message[:MAX_PUBLIC_ERROR_CHARS]
+
+
+def guard_error(code: str, message: str, charts: list[Chart]) -> FinalEvent:
+    """Keep the existing error shape, adding a machine-readable guardrail code."""
+    event = error_event(public_error(message), charts)
+    event["guardrail_code"] = code
+    return event
+
+
+@dataclass(slots=True)
+class RunState:
+    """Question-local policy state, never shared between concurrent requests."""
+
+    tools: ToolExecutor
+    budget: RunBudget
+    evidence: EvidenceLedger
+    messages: list[BetaMessageParam]
+    charts: list[Chart] = field(default_factory=list)
+
+
 class DataAnalystAgent:
     """Answers questions about the datasets in a DataStore, using Claude and tools."""
 
-    def __init__(self, store: DataStore, llm: LLMClient, max_steps: int = MAX_STEPS) -> None:
+    def __init__(
+        self,
+        store: DataStore,
+        llm: LLMClient,
+        max_steps: int = MAX_STEPS,
+        *,
+        limits: RunLimits | None = None,
+        enforce_grounding: bool = True,
+    ) -> None:
         require(0 < max_steps <= MAX_STEPS_LIMIT, f"max_steps out of range: {max_steps}")
         self._store = store
         self._llm = llm
-        self._tools = ToolExecutor(store)
         self._max_steps = max_steps
+        self._limits = limits if limits is not None else RunLimits()
+        self._enforce_grounding = enforce_grounding
 
     def run(self, question: str, tables: Sequence[str] | None = None) -> Iterator[AgentEvent]:
         """Answer `question`, yielding one event per step.
 
         The last event is always an `answer` or an `error` event.
         """
-        names = list(tables) if tables else self._store.list_tables()
+        names = list(tables) if tables is not None else self._store.list_tables()
         if not names:
             yield error_event("No datasets uploaded yet. Upload a CSV first.")
             return
-        schema = build_schema_context(self._store, names)
-        messages: list[BetaMessageParam] = [
-            {"role": "user", "content": first_message(question, schema)}
-        ]
-        charts: list[Chart] = []
+        state = self._new_state(question, names)
         for step in range(1, self._max_steps + 1):
             try:
-                reply = self._llm.create_message(SYSTEM_PROMPT, messages, tool_definitions())
-            except LLMError as exc:
-                yield error_event(str(exc), charts)
+                reply = self._model_reply(state)
+            except GuardrailViolation as exc:
+                if exc.code == "model_error":
+                    yield error_event(public_error(str(exc)), state.charts)
+                else:
+                    yield guard_error(exc.code, str(exc), state.charts)
                 return
             # Always send Claude's full reply back (thinking and tool_use blocks
             # included): the API needs them, unchanged, on the next request.
-            messages.append({"role": "assistant", "content": reply.content})
+            state.messages.append({"role": "assistant", "content": reply.content})
             yield from narrate(reply)
-            final = final_event(reply, charts, step)
+            final = final_event(reply, state.charts, step)
             if final is not None:
-                yield final
+                yield self._checked_final(final, reply, state)
                 return
             if reply.stop_reason == "tool_use":
                 # `yield from` passes the tool events on and gives us the results.
-                results = yield from self._run_tools(reply, charts)
-                messages.append({"role": "user", "content": results})
+                results = yield from self._run_tools(reply, state)
+                state.messages.append({"role": "user", "content": results})
+                if state.budget.violation is not None:
+                    violation = state.budget.violation
+                    yield guard_error(violation.code, str(violation), state.charts)
+                    return
             # stop_reason "pause_turn": send the conversation back as it is, so
             # Claude continues where it paused.
-        yield error_event(f"Stopped after {self._max_steps} steps without a final answer.", charts)
+        yield error_event(
+            f"Stopped after {self._max_steps} steps without a final answer.", state.charts
+        )
+
+    def _new_state(self, question: str, names: list[str]) -> RunState:
+        """Seed evidence only from the selected datasets and trusted metadata."""
+        budget = RunBudget(self._limits)
+        evidence = EvidenceLedger()
+        schema = build_schema_context(self._store, names)
+        for name in names:
+            evidence.observe_schema(self._store.describe(name, sample_rows=3))
+        return RunState(
+            ToolExecutor(self._store, allowed_tables=names),
+            budget,
+            evidence,
+            [{"role": "user", "content": first_message(question, schema)}],
+        )
+
+    def _model_reply(self, state: RunState) -> BetaMessage:
+        """Apply native bounds where supported and account before admitting tools."""
+        allowance = state.budget.before_model_call()
+        try:
+            if isinstance(self._llm, BoundedLLMClient):
+                reply = self._llm.create_message_bounded(
+                    SYSTEM_PROMPT,
+                    state.messages,
+                    tool_definitions(),
+                    timeout_s=allowance.timeout_s,
+                    max_output_tokens=allowance.max_output_tokens,
+                )
+            else:
+                reply = self._llm.create_message(SYSTEM_PROMPT, state.messages, tool_definitions())
+        except LLMError as exc:
+            state.budget.abort("model_error", public_error(str(exc)))
+        usage = reply.usage
+        inputs = usage.input_tokens + (usage.cache_read_input_tokens or 0)
+        inputs += usage.cache_creation_input_tokens or 0
+        state.budget.record_usage(inputs, usage.output_tokens)
+        return reply
+
+    def _checked_final(self, final: FinalEvent, reply: BetaMessage, state: RunState) -> FinalEvent:
+        """Recheck time after streamed narration and after final-answer validation."""
+        try:
+            state.budget.checkpoint()
+            verified = self._grounded_final(final, reply, state)
+            state.budget.checkpoint()
+        except GuardrailViolation as exc:
+            return guard_error(exc.code, str(exc), state.charts)
+        return verified
+
+    def _grounded_final(self, final: FinalEvent, reply: BetaMessage, state: RunState) -> FinalEvent:
+        """A model reply becomes an answer only after the evidence gate."""
+        if final["type"] != "answer" or not self._enforce_grounding:
+            return final
+        if reply.stop_reason in {"max_tokens", "model_context_window_exceeded"}:
+            return guard_error(
+                "incomplete_answer", "The answer was cut off and was withheld.", state.charts
+            )
+        verdict = state.evidence.check(final["text"])
+        if not verdict.ok:
+            return guard_error(verdict.code, verdict.message, state.charts)
+        if state.evidence.truncated:
+            final["text"] += TRUNCATED_EVIDENCE_NOTE
+        return final
+
+    def _guarded_tool(self, state: RunState, block: BetaToolUseBlock) -> ToolOutcome:
+        """A rejected tool is reported but never dispatched for execution."""
+        try:
+            state.budget.before_tool_call(block.name, block.input)
+        except GuardrailViolation as exc:
+            return ToolOutcome(public_error(str(exc)), is_error=True)
+        outcome = state.tools.execute(block.name, block.input)
+        state.evidence.observe_result(outcome.display, is_error=outcome.is_error)
+        try:
+            state.budget.checkpoint()
+        except GuardrailViolation as exc:
+            return ToolOutcome(public_error(str(exc)), is_error=True)
+        return outcome
 
     def _run_tools(
-        self, reply: BetaMessage, charts: list[Chart]
+        self, reply: BetaMessage, state: RunState
     ) -> Generator[AgentEvent, None, list[BetaToolResultBlockParam]]:
         """Run every tool Claude asked for and collect the results for ONE user message."""
         results: list[BetaToolResultBlockParam] = []
@@ -181,12 +316,12 @@ class DataAnalystAgent:
                 continue
             yield ToolCallEvent(type="tool_call", id=block.id, name=block.name, input=block.input)
             if len(results) < MAX_TOOL_CALLS_PER_STEP:
-                outcome = self._tools.execute(block.name, block.input)
+                outcome = self._guarded_tool(state, block)
             else:
                 limit = f"Skipped: at most {MAX_TOOL_CALLS_PER_STEP} tool calls per step."
                 outcome = ToolOutcome(limit, is_error=True)
             if outcome.chart is not None:
-                charts.append(outcome.chart)
+                state.charts.append(outcome.chart)
             yield tool_result_event(block, outcome)
             results.append(
                 {

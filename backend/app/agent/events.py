@@ -8,7 +8,7 @@ returns them, and the chat UI will show them live. Each event is a plain dict
 
 from __future__ import annotations
 
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from app.agent.charts import Chart
 
@@ -63,6 +63,7 @@ class ErrorEvent(TypedDict):
     type: Literal["error"]
     message: str
     charts: list[Chart]
+    guardrail_code: NotRequired[str]
 
 
 type FinalEvent = AnswerEvent | ErrorEvent
