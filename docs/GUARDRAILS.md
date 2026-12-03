@@ -29,6 +29,12 @@ unexpected tool request ends the clarification without dispatch. Questions
 with possible input columns, multiple metrics, or unclear scope use the
 ordinary analysis flow.
 
+For a clear ROAS request over one selected table with explicit paid-ad spend
+and no attribution signal, the clarification acknowledges available spend and
+asks for paid-ad-attributed revenue or confirmation of the mapping. That path
+also disables tools. Possible attribution fields, marketing context, linked
+tables, and an explicit revenue mapping keep the analysis path available.
+
 **Final numerical answer consistency.** A bounded evidence ledger records
 trusted selected-table row metadata, recognized date metadata, and typed values
 from successful structured SQL results. It also receives the structured result

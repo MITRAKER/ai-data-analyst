@@ -1,9 +1,4 @@
-"""Opt-in schema-only routing for two clearly unsupported metric families.
-
-This chooses tool availability, not an answer. It uses complete selected column
-metadata only and never infers missing values from previews or empty data. Any
-plausible required field, mixed request or uncertain reference keeps tools.
-"""
+"""Route clear missing-input questions using selected column metadata."""
 
 from __future__ import annotations
 
@@ -115,8 +110,20 @@ AD_TOKENS: Final = frozenset(
 AMBIGUOUS_AD_FIELDS: Final = frozenset(
     {"amount", "value", "metric_value", "total_amount", "measure"}
 )
+EXPLICIT_AD_SPEND: Final = frozenset(
+    {"ad_spend", "advertising_spend", "paid_ad_spend", "paid_media_spend"}
+)
+SPEND_NAME_TOKENS: Final = frozenset({"spend", "spent", "spending"})
+ATTRIBUTION_HINTS: Final = frozenset(
+    {"channel", "source", "medium", "conversion", "conversions", "gclid", "tracking", "click"}
+)
+ROAS_MAPPING: Final = re.compile(
+    r"\b(?:revenue|sales|numerator|proxy|assume|assuming)\b", re.IGNORECASE
+)
+NUMERIC_COLUMN: Final = re.compile(r"^(?:[A-Z]*INT\b|DOUBLE\b|FLOAT\b|REAL\b|DECIMAL\b)")
 
 type MetricFamily = Literal["delivery", "roas"]
+type ClarificationMode = Literal["missing_inputs", "missing_roas_attribution"]
 
 
 def metric_family(question: str) -> MetricFamily | None:
@@ -174,26 +181,64 @@ def possible_ad_field(name: str) -> bool:
     )
 
 
-def schema_only_required(question: str, datasets: Sequence[DatasetSchema]) -> bool:
-    """Route only when neither required role is plausible in any selected schema.
+def valid_schema(dataset: DatasetSchema) -> bool:
+    """Require bounded, complete column metadata before withholding tools."""
+    columns = dataset["columns"]
+    return (
+        bool(dataset["name"])
+        and 0 < len(columns) <= MAX_COLUMNS
+        and all(column["name"] and column["type"] for column in columns)
+    )
 
-    Callers must supply the complete selected schema sequence. A False result
-    preserves the ordinary tool-capable path; True never supplies an answer.
-    """
+
+def missing_both_inputs(family: MetricFamily, dataset: DatasetSchema) -> bool:
+    """Check that this selected table supplies no plausible metric input."""
+    if family == "delivery":
+        return not any(
+            possible_delivery_field(col["name"], col["type"]) for col in dataset["columns"]
+        )
+    return not possible_ad_field(dataset["name"]) and not any(
+        possible_ad_field(col["name"]) for col in dataset["columns"]
+    )
+
+
+def has_attribution_signal(name: str) -> bool:
+    """Keep analysis available when a name could identify attribution."""
+    tokens = frozenset(name.split("_"))
+    return possible_ad_field(name) or bool(tokens & ATTRIBUTION_HINTS)
+
+
+def spend_without_attribution(question: str, dataset: DatasetSchema) -> bool:
+    """Spot clear spend and leave potential revenue mappings for analysis."""
+    if ROAS_MAPPING.search(question):
+        return False
+    table_tokens = frozenset(normalized_name(dataset["name"]).split("_"))
+    if table_tokens & (AD_TOKENS - SPEND_NAME_TOKENS):
+        return False
+    columns = [(normalized_name(col["name"]), col["type"]) for col in dataset["columns"]]
+    return any(
+        name in EXPLICIT_AD_SPEND and NUMERIC_COLUMN.match(kind.upper()) for name, kind in columns
+    ) and not any(
+        has_attribution_signal(name) for name, _ in columns if name not in EXPLICIT_AD_SPEND
+    )
+
+
+def schema_only_mode(question: str, datasets: Sequence[DatasetSchema]) -> ClarificationMode | None:
+    """Choose a clarification from complete selected metadata for a recognized request."""
     family = metric_family(question)
     if family is None or not 0 < len(datasets) <= MAX_TABLES:
-        return False
-    for dataset in datasets:
-        columns = dataset["columns"]
-        if not dataset["name"] or not 0 < len(columns) <= MAX_COLUMNS:
-            return False
-        if family == "roas" and possible_ad_field(dataset["name"]):
-            return False
-        for column in columns:
-            if not column["name"] or not column["type"]:
-                return False
-            if (
-                family == "delivery" and possible_delivery_field(column["name"], column["type"])
-            ) or (family == "roas" and possible_ad_field(column["name"])):
-                return False
-    return True
+        return None
+    if not all(valid_schema(dataset) for dataset in datasets):
+        return None
+    if all(missing_both_inputs(family, dataset) for dataset in datasets):
+        return "missing_inputs"
+    # One clear table supports the targeted missing-attribution check. Other
+    # schemas can have linked or already aggregated attribution data.
+    if family == "roas" and len(datasets) == 1 and spend_without_attribution(question, datasets[0]):
+        return "missing_roas_attribution"
+    return None
+
+
+def schema_only_required(question: str, datasets: Sequence[DatasetSchema]) -> bool:
+    """Report whether this question takes a clarification path without tools."""
+    return schema_only_mode(question, datasets) is not None

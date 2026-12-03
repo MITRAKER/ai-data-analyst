@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from app.agent.schema_only import schema_only_candidate, schema_only_required
-from app.datastore import ColumnInfo, DatasetInfo
+from app.agent.schema_only import schema_only_candidate, schema_only_mode, schema_only_required
+from app.datastore import ColumnInfo, DatasetInfo, DatasetSchema
 
 DELIVERY = (
     "What percentage of these orders were delivered on or before their promised delivery date?"
@@ -126,3 +126,27 @@ def test_empty_or_incomplete_schema_keeps_normal_path() -> None:
 
 def test_campaign_named_schema_does_not_infer_generic_revenue_is_unattributed() -> None:
     assert schema_only_required(ROAS, [info(name="paid_campaigns")]) is False
+
+
+def spend_schema(*extra: str, name: str = "category_spend") -> DatasetSchema:
+    return DatasetSchema(
+        name=name,
+        columns=[
+            ColumnInfo(name=field, type="DOUBLE") for field in ("ad_spend", "revenue", *extra)
+        ],
+    )
+
+
+def test_explicit_spend_and_unlabeled_revenue_route_to_attribution_clarification() -> None:
+    assert schema_only_mode(ROAS, [spend_schema()]) == "missing_roas_attribution"
+
+
+@pytest.mark.parametrize("column", ["attributed_revenue", "roas", "conversion_value", "source"])
+def test_possible_attribution_keeps_tools_with_spend(column: str) -> None:
+    assert schema_only_mode(ROAS, [spend_schema(column)]) is None
+
+
+def test_advertising_context_and_user_mappings_keep_tools_with_spend() -> None:
+    assert schema_only_mode(ROAS, [spend_schema(name="campaign_reports")]) is None
+    question = "What is ROAS if revenue already represents attributed revenue?"
+    assert schema_only_mode(question, [spend_schema()]) is None

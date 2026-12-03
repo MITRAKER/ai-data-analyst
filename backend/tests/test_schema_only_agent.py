@@ -75,3 +75,39 @@ def test_having_delivery_columns_preserves_query_access(store: DataStore) -> Non
     llm = FakeLLM([reply(text("The delivery data is available."), stop="end_turn")])
     _ = list(DataAnalystAgent(store, llm).run(DELIVERY_QUESTION, ["sales", "deliveries"]))
     assert llm.calls[0].tools == tool_definitions()
+
+
+def test_roas_with_spend_and_general_revenue_asks_for_attribution_without_sql() -> None:
+    store = DataStore()
+    _ = store.load_csv("category_spend.csv", b"category,ad_spend,revenue\nOutdoor,10,20\n")
+    clarification = "Ad spend is available. Please provide paid-ad-attributed revenue for Outdoor."
+    llm = FakeLLM([reply(text(clarification), stop="end_turn")])
+    question = "What is the Outdoor category ROAS rounded to six decimal places?"
+    events = list(DataAnalystAgent(store, llm).run(question))
+    assert [event["type"] for event in events] == ["answer"]
+    assert len(llm.calls) == 1
+    assert llm.calls[0].tools == []
+    assert "Sample rows:" not in opening_text(llm.calls[0])
+
+
+def test_roas_with_attribution_preserves_query_access() -> None:
+    store = DataStore()
+    _ = store.load_csv(
+        "category_returns.csv", b"category,ad_spend,revenue,attributed_revenue\nOutdoor,10,20,15\n"
+    )
+    llm = FakeLLM(
+        [
+            reply(
+                tool_use(
+                    "q",
+                    "query_database",
+                    sql="SELECT SUM(attributed_revenue) / SUM(ad_spend) FROM category_returns",
+                    purpose="Measure ROAS for the cohort.",
+                )
+            ),
+            reply(text("Outdoor ROAS is 1.5."), stop="end_turn"),
+        ]
+    )
+    events = list(DataAnalystAgent(store, llm).run("What is the Outdoor category ROAS?"))
+    assert llm.calls[0].tools == tool_definitions()
+    assert [event["type"] for event in events] == ["tool_call", "tool_result", "answer"]
