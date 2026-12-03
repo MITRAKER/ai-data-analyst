@@ -11,7 +11,7 @@
 # - "api" is the Python API with the agent. It publishes no port at all: only
 #   "web" can reach it, over the private network that Compose creates.
 #
-# The agent needs your Claude API key. Compose takes ANTHROPIC_API_KEY from
+# The agent needs the selected provider's API key. Compose takes settings from
 # your shell, or from a .env file next to this file (copy .env.example to
 # .env), and gives it to "api" when the container starts. The key never goes
 # into an image.
@@ -25,6 +25,9 @@ services:
       # ":-" means "empty if not set". Without a key the app still starts; the
       # page then says that the agent can't answer yet.
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      LLM_PROVIDER: ${LLM_PROVIDER:-claude}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-}
       ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-}
       AGENT_EFFORT: ${AGENT_EFFORT:-}
       # Keep the uploaded data in the "data" volume, so it survives a restart.

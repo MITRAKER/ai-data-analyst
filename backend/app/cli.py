@@ -2,7 +2,7 @@
 
     uv run python -m app.cli ../data/sample_sales.csv "Which region's revenue fell the most in Q4?"
 
-Needs ANTHROPIC_API_KEY in your environment (or in the .env file).
+Needs the selected provider's API key in your environment (or in the .env file).
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Final
 
 from app.agent.events import AgentEvent, ToolCallEvent
-from app.agent.llm import AgentConfigError, LLMClient, claude_client_from_env
+from app.agent.llm import AgentConfigError, LLMClient, llm_client_from_env
 from app.agent.orchestrator import DataAnalystAgent
 from app.config import load_dotenv
 from app.datastore import MAX_UPLOAD_BYTES, DatasetError, DataStore
@@ -107,7 +107,7 @@ def main(argv: Sequence[str] | None = None, llm: LLMClient | None = None) -> int
     store = DataStore()
     try:
         load_files(store, csv_paths)
-        client = llm if llm is not None else claude_client_from_env()
+        client = llm if llm is not None else llm_client_from_env()
     except (DatasetError, AgentConfigError) as exc:
         print(f"{RED}{exc}{RESET}")
         return 2

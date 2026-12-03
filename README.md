@@ -63,6 +63,25 @@ have the proxy pass on the `Host` header unchanged (in nginx,
 `proxy_set_header Host $http_host;`). [SECURITY.md](SECURITY.md#the-web-ui)
 explains why.
 
+## Choose the model provider
+
+The default provider is still Claude. To use Gemini, set these in the root `.env`
+file before starting the app or CLI:
+
+```dotenv
+LLM_PROVIDER=gemini
+GEMINI_API_KEY=your-google-ai-studio-key
+GEMINI_MODEL=gemini-3.5-flash-lite
+```
+
+Get a key from [Google AI Studio](https://aistudio.google.com/apikey). A Claude key
+cannot authenticate to Gemini. The model is configurable; free-tier access and
+quotas depend on the model and your Google project. Review Google's current
+[pricing and free-tier terms](https://aistudio.google.com/docs/pricing) before use.
+This adapter uses native function calls, keeps thought signatures between tool
+turns, and does not silently fall back to another provider or retry quota errors.
+Restart the running app after changing provider settings.
+
 ## Run it locally
 
 For development you need [uv](https://docs.astral.sh/uv/getting-started/installation/),

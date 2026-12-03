@@ -1,10 +1,10 @@
-"""The connection to Claude, behind a small interface.
+"""The Claude adapter and provider selection behind a small interface.
 
 The agent needs one thing from the outside world: "send this conversation to
 the model and give me its reply". `LLMClient` describes exactly that and
-nothing more. `ClaudeClient` is the real one: it calls the Anthropic API with
-this app's settings. Tests pass a scripted fake instead, so they run without
-network access, cost or an API key.
+nothing more. `ClaudeClient` calls the Anthropic API; the optional Gemini
+adapter uses the same interface. Tests pass a scripted fake instead, so they
+run without network access, cost or an API key.
 
 Passing an object that implements an interface (a `Protocol`) is how this
 code swaps behavior without passing functions around (Power of Ten rule 9).
@@ -14,12 +14,16 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Final, Literal, Protocol
+from typing import Final, Literal
 
 import anthropic
 from anthropic.types.beta import BetaMessage, BetaMessageParam, BetaToolParam
 
+from app.agent.contracts import AgentConfigError, LLMClient, LLMError
+from app.agent.gemini import gemini_client_from_env
 from app.invariants import require
+
+__all__ = ("AgentConfigError", "LLMClient", "LLMError")
 
 DEFAULT_MODEL: Final = "claude-opus-5-5"
 MAX_TOKENS: Final = 16_000
@@ -28,28 +32,6 @@ REQUEST_TIMEOUT_S: Final = 300.0
 FALLBACK_BETA: Final = "server-side-fallback-2026-07-01"
 
 type Effort = Literal["low", "medium", "high", "xhigh", "max"]
-
-
-class AgentConfigError(RuntimeError):
-    """The agent cannot run: a setting such as the API key is missing or invalid."""
-
-
-class LLMError(RuntimeError):
-    """A request to the model failed. The message is safe to show to the user."""
-
-
-class LLMClient(Protocol):
-    """Anything that can send a conversation to the model and return its reply."""
-
-    def create_message(
-        self, system: str, messages: list[BetaMessageParam], tools: list[BetaToolParam]
-    ) -> BetaMessage:
-        """Send one request and return the model's reply.
-
-        Raises:
-            LLMError: If the request fails.
-        """
-        ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,3 +129,17 @@ def claude_client_from_env() -> ClaudeClient:
         )
     settings = settings_from_env()
     return ClaudeClient(anthropic.Anthropic(timeout=REQUEST_TIMEOUT_S), settings)
+
+
+def llm_client_from_env() -> LLMClient:
+    """Select Claude (the default) or Gemini using LLM_PROVIDER.
+
+    Raises:
+        AgentConfigError: If the selected provider or its settings are invalid.
+    """
+    provider = os.environ.get("LLM_PROVIDER", "").strip().lower() or "claude"
+    if provider == "claude":
+        return claude_client_from_env()
+    if provider == "gemini":
+        return gemini_client_from_env()
+    raise AgentConfigError("LLM_PROVIDER must be claude or gemini.")
