@@ -39,7 +39,9 @@ Examples of what to report:
 - SQL other than a single read-only `SELECT` that gets past the SQL guard.
 - SQL that reads or writes files, or changes DuckDB's settings.
 - AI-written Python that gets around the sandbox checks or its limits.
-- A way to read the API key or other secrets.
+- A way to read the API key, the Postgres password or other secrets.
+- A way to make the Postgres import change the database, connect to another
+  server, or import a table it should refuse.
 - A weakness in the CI or release workflows, for example a way to run code with
   the workflows' permissions.
 
@@ -194,6 +196,83 @@ other websites out:
     in a frame (clickjacking) and stop browsers from guessing content types.
     Charts need inline styles, so styles are less strict than scripts.
 
+### Your Postgres database
+
+The app can import tables from your own Postgres database (see `.env.example`).
+The agent never runs SQL on Postgres: the app copies the tables you choose into
+DuckDB as read-only snapshots, and the agent analyzes the copies. A read-only
+transaction alone would not be enough: a read-only `SELECT` can still end other
+sessions (`pg_terminate_backend`), send notifications (`pg_notify`) and take
+locks, and prompt injection could talk the agent into writing such SQL. The
+code is in `backend/app/postgres.py`.
+
+12. **Settings from the environment only.** `POSTGRES_URL` comes from the
+    environment or the `.env` file, never from a web request. So nobody can make
+    the app connect to another server, and the password never passes through
+    the browser. Error messages never show the host, the user or the password,
+    and the log shows the password as `***`.
+13. **Verified TLS by default.** The connection uses TLS and checks the server's
+    certificate and host name (`sslmode=verify-full`), against the certificate
+    authorities that the `certifi` package lists. So nobody on the network can
+    read the rows or pretend to be your database. Some cloud databases, such as
+    Amazon RDS, sign their certificates with their own certificate authority:
+    download its file, and add `sslrootcert=/path/to/ca.pem` to the URL. In
+    Docker Compose, put the file next to `compose.yaml`, and mount it with a
+    `compose.override.yaml`, which Compose reads by itself:
+
+    ```yaml
+    services:
+      api:
+        volumes:
+          - ./ca.pem:/certs/ca.pem:ro
+    ```
+
+    and use `sslrootcert=/certs/ca.pem`. Turn TLS off (`sslmode=disable`) only
+    for a database on your own computer or private network.
+14. **A few fixed queries, in one read-only snapshot.** Postgres runs only the
+    app's own queries. Table and column names are always quoted, never pasted
+    in, and only Postgres's own functions are used (`search_path` is
+    `pg_catalog`), so a function in your schema can't stand in for one of them.
+    One `REPEATABLE READ READ ONLY` transaction reads every table, so all of
+    them come from the same moment, and nothing can be written. Each query may
+    run for 1 minute, wait 5 seconds for a lock, and sit idle for 2 minutes.
+15. **A role that may only read.** The app refuses to import as a superuser,
+    as a role with the powers `CREATEROLE`, `BYPASSRLS` or `REPLICATION`, as a
+    member of a powerful role (such as `pg_signal_backend`, or a cloud's admin
+    role, such as `rds_superuser`), or as a role that may change one of the
+    tables. Row-level security still applies to the role.
+16. **Only the tables you trust.** Without `POSTGRES_TABLES`, the app imports
+    only tables that belong to the database's owner, to the role itself, or to
+    a role in `POSTGRES_OWNERS`, and never views. A view runs its own SQL when
+    it is read, so a view is imported only when you list it.
+17. **Limits.** At most 20 tables per import. Per table, at most 1,000,000
+    rows, 10,000,000 cells and 50 MB of text, and 40,000,000 cells and 200 MB
+    of text for all the tables together. An import may take 4 minutes; then
+    its query is cancelled. Imports run one at a time, at least 15 seconds
+    apart.
+18. **All or nothing.** The rows wait in a staging area first. The new
+    snapshots then replace the old ones in one DuckDB transaction, or nothing
+    changes. Each snapshot's note says where and when it was taken, and what
+    changed on the way, such as values DuckDB can't store.
+
+Postgres checks the role's rights itself, so give the app a role that may only
+read the tables it needs. Run this in `psql` as an administrator, with your
+database's name and your tables. `\password` asks for the new role's password
+(make it long and random), so it never lands in your shell's history:
+
+```sql
+CREATE ROLE analyst LOGIN;
+\password analyst
+ALTER ROLE analyst SET default_transaction_read_only = on;
+GRANT CONNECT ON DATABASE shop TO analyst;
+GRANT USAGE ON SCHEMA public TO analyst;
+GRANT SELECT ON public.orders, public.customers TO analyst;
+-- Or only some columns: GRANT SELECT (id, total, created_at) ON public.orders TO analyst;
+```
+
+The import reads every row of a table. On a busy production database, import
+from a replica, or list a view that sums the rows up.
+
 ### What these layers do not do
 
 These layers reduce the risk. They are not a perfect sandbox. All the limits are
@@ -223,6 +302,11 @@ Also keep in mind:
   all have size limits, so one request cannot make the app grow without bound.
 - **A limited agent loop.** The agent stops after a fixed number of steps, so a
   confused agent cannot loop, and spend money, forever.
+- **Your rows go to Anthropic.** To answer, the agent sends column names, a few
+  sample rows and query results to the Claude API, for a Postgres snapshot just
+  as for a CSV file. Import only tables that you may share with it. Text in a
+  table can also hold prompt injection, like text in a CSV file: the agent
+  can't reach Postgres, and its SQL and Python go through the layers above.
 - **Non-root containers.** Both Docker images run their app as an ordinary
   user, not as root. The installed code belongs to root, so the apps cannot
   change their own code. In Docker Compose, both containers are also read-only,
@@ -233,7 +317,8 @@ Also keep in mind:
 
 - The app reads `ANTHROPIC_API_KEY` from the environment, or from a `.env` file.
   To create one, copy `.env.example` to `.env` and add your key. `.env` is listed
-  in `.gitignore`, so git ignores it.
+  in `.gitignore`, so git ignores it. `POSTGRES_URL` holds your database's
+  password, so it belongs there too.
 - Never commit keys, tokens or passwords: not in code, tests, notebooks,
   screenshots or issue reports. The tests use a fake Claude client and never need
   a key.
@@ -280,7 +365,9 @@ privately, as described in [Reporting a vulnerability](#reporting-a-vulnerabilit
 - **Dependabot** opens weekly pull requests to update the Python and npm
   packages, the GitHub Actions and the Docker base images. It waits until a new version is 7
   days old, because a hacked release is usually found and removed within days.
-  Security updates do not wait.
+  Security updates, for a version with a known vulnerability, do not wait, but
+  only when **Dependabot security updates** is turned on (repository
+  **Settings** > **Advanced Security**).
 - **zizmor** checks the GitHub Actions workflows for security mistakes, such as
   script injection or tokens with too many permissions, before each commit and
   in CI.

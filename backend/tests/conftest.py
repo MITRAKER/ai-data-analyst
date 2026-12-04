@@ -39,3 +39,10 @@ def no_real_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
         "GEMINI_MODEL",
     ):
         monkeypatch.setenv(name, "")
+
+
+@pytest.fixture(autouse=True)
+def no_postgres_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests choose their own Postgres settings, whatever the developer's environment holds."""
+    for name in ("POSTGRES_URL", "POSTGRES_TABLES", "POSTGRES_SCHEMAS", "POSTGRES_OWNERS"):
+        monkeypatch.delenv(name, raising=False)

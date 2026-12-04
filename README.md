@@ -7,9 +7,9 @@
 [![NASA/JPL Power of Ten](https://img.shields.io/badge/NASA%2FJPL-Power%20of%20Ten-0b3d91)](docs/CODING_STANDARD.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-Ask questions about your data in plain English. Upload a CSV (or, later, connect a
-Postgres database), ask something like *"Which region's revenue dropped the most in Q4?"*,
-and an AI agent plans the analysis, writes and runs SQL and Python, draws a chart,
+Ask questions about your data in plain English. Upload a CSV, or import tables from
+your Postgres database, ask something like *"Which region's revenue dropped the most in
+Q4?"*, and an AI agent plans the analysis, writes and runs SQL and Python, draws a chart,
 and explains the answer. Every step it takes is shown, so you can check its work.
 
 > 🚧 Being built step by step. See [LEARNING.md](LEARNING.md) for a lesson on each step.
@@ -22,7 +22,7 @@ Web UI (Next.js) ──── your question ────► API (FastAPI)
      │                                         ▼
      │                Agent orchestrator (Claude + tool calling) ◄──┐ may re-analyze
      │                                         │                    │
-     │                                         ├── query_database  (read-only SQL, DuckDB / Postgres)
+     │                                         ├── query_database  (read-only SQL, DuckDB)
      │                                         ├── run_python      (pandas in a sandbox)
      │                                         └── make_chart      (Plotly)
      │                                         │
@@ -33,6 +33,9 @@ Web UI (Next.js) ──── your question ────► API (FastAPI)
 The web page shows every step while the agent works: its plan, the SQL and
 Python it writes, and the results. You can check its work, or press Stop.
 
+The agent's SQL runs on DuckDB, never on your Postgres database. Tables from
+Postgres are copied into DuckDB first, as read-only snapshots.
+
 ## Progress
 
 - [x] **Step 1:** FastAPI backend, CSV upload into DuckDB, safe read-only SQL
@@ -40,6 +43,10 @@ Python it writes, and the results. You can check its work, or press Stop.
 - [x] **Engineering standards:** CI/CD, the NASA/JPL Power of Ten rules, security scanning, releases
 - [x] **Step 3:** Next.js chat UI with live steps and charts, and Docker Compose
 - [ ] **Step 4:** Postgres support, evaluation set, demo
+  - [x] Import tables from Postgres as read-only snapshots (API and CLI)
+  - [ ] Postgres in the web UI
+  - [ ] An evaluation set that measures the agent's answers
+  - [ ] A demo
 
 ## Run it with Docker Compose
 
@@ -121,6 +128,28 @@ You'll see every step: the SQL it writes, the Python it runs, any errors it
 recovers from, and the final answer. Or call `POST /ask` with `{"question": "..."}`,
 or `POST /ask/stream` to get each step as it happens.
 
+### Import tables from Postgres
+
+Set `POSTGRES_URL` in `.env`, as `.env.example` shows, and optionally the
+tables to import:
+
+```bash
+POSTGRES_TABLES=orders, customers   # without it: the tables in the schema public
+```
+
+Log in as a role that may only read the tables: the app refuses a superuser,
+and any role that may change them. [SECURITY.md](SECURITY.md#your-postgres-database)
+shows how to make such a role, and how the connection is checked (TLS with a
+verified certificate, by default). Then import, and import again to refresh:
+
+```bash
+curl -X POST localhost:8000/postgres/import   # with `make run`
+cd backend && uv run python -m app.cli --postgres "Which customers ordered the most?"
+```
+
+Each table becomes a dataset named `pg_` and its name, such as `pg_orders`. The
+web UI gets an Import button in the next part of step 4.
+
 ### Only the API, with Docker
 
 ```bash
@@ -179,7 +208,8 @@ Every pull request has to pass these checks before it is merged:
   [docs/CODING_STANDARD.md](docs/CODING_STANDARD.md)
 - **pytest** on Python 3.12, 3.13, 3.14 and 3.15, with warnings as errors and at
   least 95% branch coverage. The tests use a fake Claude client, so they need no
-  API key and cost nothing
+  API key and cost nothing. The Postgres import is also tested against a real
+  Postgres server that only talks verified TLS
 - **pip-audit** for known vulnerabilities in the locked dependencies
 - **pre-commit** hooks: secrets, file hygiene, ShellCheck, and zizmor for the
   GitHub Actions workflows
@@ -200,6 +230,6 @@ AI-written SQL and Python in check and how to report a vulnerability.
 
 ## Tech stack
 
-Python · FastAPI · DuckDB · pandas · Claude API (tool use) · uv · Ruff · mypy ·
-pytest · TypeScript · Next.js · React · Plotly · Vitest · Playwright · Docker
-Compose · GitHub Actions
+Python · FastAPI · DuckDB · Postgres (psycopg) · pandas · Claude API (tool use) ·
+uv · Ruff · mypy · pytest · TypeScript · Next.js · React · Plotly · Vitest ·
+Playwright · Docker Compose · GitHub Actions

@@ -14,7 +14,8 @@
 # The agent needs the selected provider's API key. Compose takes settings from
 # your shell, or from a .env file next to this file (copy .env.example to
 # .env), and gives it to "api" when the container starts. The key never goes
-# into an image.
+# into an image. POSTGRES_URL, for importing tables from Postgres, works the
+# same way.
 
 name: ai-data-analyst
 
@@ -35,6 +36,17 @@ services:
       # The web UI's server calls the API by its name here, "api". The API
       # answers only to localhost and the names in ALLOWED_HOSTS.
       ALLOWED_HOSTS: api
+      # Optional: import tables from your own Postgres database (see
+      # .env.example and SECURITY.md). Only "api" gets these settings.
+      POSTGRES_URL: ${POSTGRES_URL:-}
+      POSTGRES_TABLES: ${POSTGRES_TABLES:-}
+      POSTGRES_SCHEMAS: ${POSTGRES_SCHEMAS:-}
+      POSTGRES_OWNERS: ${POSTGRES_OWNERS:-}
+    # Inside a container, localhost is the container itself. This name reaches
+    # a database on your computer (Docker Desktop has it already; Linux needs
+    # this line).
+    extra_hosts:
+      - host.docker.internal:host-gateway
     volumes:
       - data:/data
     # Defense in depth, as in the Python sandbox: the container can't change

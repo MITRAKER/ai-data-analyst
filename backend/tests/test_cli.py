@@ -11,6 +11,7 @@ from app.agent.events import AgentEvent
 from app.cli import main, render
 from tests.conftest import SAMPLE
 from tests.fakes import FakeLLM, reply, text, thinking, tool_use
+from tests.postgres_fakes import FakeConnector, FakeDatabase, small_table
 
 
 def test_cli_answers_and_saves_charts(
@@ -109,3 +110,25 @@ def test_render_shows_code_and_long_results() -> None:
         "chart": None,
     }
     assert render(result).count("x") == 500
+
+
+def test_cli_imports_postgres_tables(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # pragma: allowlist nextline secret
+    monkeypatch.setenv("POSTGRES_URL", "postgresql://reader:pw@db.example.com/shop")
+    monkeypatch.setenv("POSTGRES_TABLES", "a")
+    llm = FakeLLM([reply(text("2 rows."), stop="end_turn")])
+    connector = FakeConnector(FakeDatabase([small_table("a")]))
+    assert main(["--postgres", "How many rows?"], llm=llm, connector=connector) == 0
+    out = capsys.readouterr().out
+    assert "Imported public.a as table `pg_a` (2 rows)" in out
+    assert "2 rows." in out
+
+
+def test_cli_postgres_needs_a_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert main(["--postgres", "q?"], llm=FakeLLM([])) == 2
+    assert "--postgres needs POSTGRES_URL" in capsys.readouterr().out

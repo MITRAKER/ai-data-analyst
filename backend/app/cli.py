@@ -2,6 +2,11 @@
 
     uv run python -m app.cli ../data/sample_sales.csv "Which region's revenue fell the most in Q4?"
 
+Add --postgres to import the tables of your Postgres database too (it needs
+POSTGRES_URL, see .env.example):
+
+    uv run python -m app.cli --postgres "Which product has the lowest margin?"
+
 Needs the selected provider's API key in your environment (or in the .env file).
 """
 
@@ -19,6 +24,14 @@ from app.agent.orchestrator import DataAnalystAgent
 from app.config import load_dotenv
 from app.datastore import MAX_UPLOAD_BYTES, DatasetError, DataStore
 from app.files import read_capped
+from app.postgres import (
+    Connector,
+    PostgresConfigError,
+    PostgresError,
+    PostgresImporter,
+    PsycopgConnector,
+    settings_from_env,
+)
 
 DIM: Final = "\033[2m"
 BOLD: Final = "\033[1m"
@@ -31,9 +44,14 @@ THINKING_CHARS: Final = 400
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """The command-line arguments: one or more CSV files, then the question."""
+    """The command-line arguments: CSV files and/or --postgres, then the question."""
     parser = argparse.ArgumentParser(prog="ai-analyst", description="AI Data Analyst (terminal)")
     _ = parser.add_argument("items", nargs="+", metavar="CSV... QUESTION")
+    _ = parser.add_argument(
+        "--postgres",
+        action="store_true",
+        help="also import the tables of the database in POSTGRES_URL (see .env.example)",
+    )
     return parser
 
 
@@ -52,6 +70,21 @@ def load_files(store: DataStore, paths: Sequence[str]) -> None:
             raise DatasetError(f"{name}: larger than {MAX_UPLOAD_BYTES // 2**20} MB.")
         info = store.load_csv(path.name, content)
         print(f"{DIM}Loaded {name} as table `{info['name']}` ({info['row_count']:,} rows){RESET}")
+
+
+def import_postgres(store: DataStore, connector: Connector) -> None:
+    """Import the Postgres tables that POSTGRES_URL and POSTGRES_TABLES choose.
+
+    Raises:
+        PostgresError: If POSTGRES_URL is not set or not valid, or the import fails.
+    """
+    settings = settings_from_env()
+    if settings is None:
+        raise PostgresConfigError("--postgres needs POSTGRES_URL (see .env.example).")
+    result = PostgresImporter(settings, connector).run(store)
+    for table in result["tables"]:
+        rows = f"{table['row_count']:,} rows"
+        print(f"{DIM}Imported {table['source']} as table `{table['name']}` ({rows}){RESET}")
 
 
 def render(event: AgentEvent) -> str:
@@ -96,19 +129,28 @@ def save_charts(event: AgentEvent, folder: Path) -> list[Path]:
     return saved
 
 
-def main(argv: Sequence[str] | None = None, llm: LLMClient | None = None) -> int:
-    """Run the CLI. Returns the exit code: 0 for an answer, 1 for an error, 2 for bad usage."""
-    parser = build_parser()
-    *csv_paths, question = parser.parse_args(argv).items
-    if not csv_paths:
-        print(f"{RED}Give at least one CSV file before the question.{RESET}")
+def main(
+    argv: Sequence[str] | None = None,
+    llm: LLMClient | None = None,
+    connector: Connector | None = None,
+) -> int:
+    """Run the CLI. Returns the exit code: 0 for an answer, 1 for an error, 2 for bad usage.
+
+    Tests pass a fake model client and a fake Postgres connector.
+    """
+    args = build_parser().parse_args(argv)
+    *csv_paths, question = args.items
+    if not csv_paths and not args.postgres:
+        print(f"{RED}Give at least one CSV file, or --postgres, before the question.{RESET}")
         return 2
     load_dotenv()
     store = DataStore()
     try:
         load_files(store, csv_paths)
+        if args.postgres:
+            import_postgres(store, connector if connector is not None else PsycopgConnector())
         client = llm if llm is not None else llm_client_from_env()
-    except (DatasetError, AgentConfigError) as exc:
+    except (DatasetError, AgentConfigError, PostgresError) as exc:
         print(f"{RED}{exc}{RESET}")
         return 2
     print(f"\n{BOLD}Q: {question}{RESET}\n")

@@ -9,6 +9,9 @@ Endpoints:
   GET  /agent/status               -> can the agent answer questions?
   POST /ask                        -> ask the AI agent a question
   POST /ask/stream                 -> the same, with each step sent as it happens
+  GET  /postgres                   -> can tables be imported from Postgres? The last import
+  POST /postgres/import            -> import (or refresh) snapshots of the Postgres tables
+  DELETE /postgres/snapshots       -> remove the snapshots of Postgres tables
 
 The agent calls the same DataStore methods as its "tools".
 
@@ -41,6 +44,19 @@ from app.agent.orchestrator import DataAnalystAgent
 from app.config import load_dotenv
 from app.datastore import MAX_UPLOAD_BYTES, DatasetError, DatasetInfo, DataStore, QueryPayload
 from app.invariants import InvariantError
+from app.postgres import (
+    SNAPSHOT_NOTE,
+    ImportBusyError,
+    ImportResult,
+    PostgresConfigError,
+    PostgresError,
+    PostgresImporter,
+    PsycopgConnector,
+    Tls,
+    settings_from_env,
+    sql_name,
+    tls_status,
+)
 from app.sql_guard import MAX_SQL_CHARS, UnsafeSQLError
 
 logger = logging.getLogger(__name__)
@@ -97,14 +113,36 @@ class AgentStatus(TypedDict):
     detail: str
 
 
+class PostgresStatus(TypedDict):
+    """Whether tables can be imported from Postgres, what from, and the last import.
+
+    It never holds the host, port, user or database of POSTGRES_URL.
+    """
+
+    configured: bool
+    detail: str  # why tables can't be imported, if they can't
+    tls: Tls | None  # how the connection is protected
+    tables: list[str]  # POSTGRES_TABLES, as SQL writes them
+    schemas: list[str]  # where tables are found, without POSTGRES_TABLES
+    last_import: ImportResult | None  # since the server started
+
+
+class RemovedSnapshots(TypedDict):
+    """The snapshots that were removed."""
+
+    removed: list[str]
+
+
 @dataclass(frozen=True, slots=True)
 class Services:
-    """What the routes need: the datastore, the model client and the host names."""
+    """What the routes need: the datastore, the model client, Postgres and the host names."""
 
     store: DataStore
     llm: LLMClient | None
     llm_problem: str = ""
     hosts: frozenset[str] = frozenset(LOCAL_HOSTS)
+    postgres: PostgresImporter | None = None
+    postgres_problem: str = "POSTGRES_URL is not set."
 
 
 def services(request: Request) -> Services:
@@ -228,6 +266,64 @@ def agent_status(request: Request) -> AgentStatus:
     return AgentStatus(ready=True, detail="")
 
 
+@router.get("/postgres")
+def postgres_status(request: Request) -> PostgresStatus:
+    """Can tables be imported from Postgres? If not, `detail` says why."""
+    importer = services(request).postgres
+    if importer is None:
+        return PostgresStatus(
+            configured=False,
+            detail=services(request).postgres_problem,
+            tls=None,
+            tables=[],
+            schemas=[],
+            last_import=None,
+        )
+    settings = importer.settings
+    return PostgresStatus(
+        configured=True,
+        detail="",
+        tls=tls_status(settings.url),
+        tables=[table.label for table in settings.tables],
+        schemas=[sql_name(schema) for schema in settings.schemas],
+        last_import=importer.last_result,
+    )
+
+
+@router.post("/postgres/import")
+def import_postgres(request: Request) -> ImportResult:
+    """Copy the chosen Postgres tables into DuckDB, as snapshots named pg_<table>.
+
+    Importing again refreshes the snapshots: the new ones replace all the old
+    ones at once. If one table can't be imported, nothing changes, and the
+    error names the table.
+    """
+    found = services(request)
+    if found.postgres is None:
+        raise HTTPException(503, f"Postgres import unavailable: {found.postgres_problem}")
+    try:
+        result = found.postgres.run(found.store)
+    except ImportBusyError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except PostgresError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    except DatasetError as exc:  # a name that a CSV file has, or too many datasets
+        raise HTTPException(409, str(exc)) from exc
+    logger.info(
+        "Imported %d Postgres tables, removed %d older snapshots",
+        len(result["tables"]),
+        len(result["removed"]),
+    )
+    return result
+
+
+@router.delete("/postgres/snapshots")
+def delete_snapshots(request: Request) -> RemovedSnapshots:
+    """Remove every snapshot of a Postgres table. Uploaded CSV files stay."""
+    removed = services(request).store.drop_marked(SNAPSHOT_NOTE)
+    return RemovedSnapshots(removed=removed)
+
+
 class AgentRun:
     """A question that passed every check, ready for the agent to answer.
 
@@ -303,21 +399,47 @@ def llm_from_env() -> tuple[LLMClient | None, str]:
     return client, ""
 
 
-def create_app(store: DataStore | None = None, llm: LLMClient | None = None) -> FastAPI:
-    """Build the app. Tests pass an in-memory store and a fake model client.
+def postgres_from_env() -> tuple[PostgresImporter | None, str]:
+    """The Postgres importer, or None and the reason it can't be built."""
+    try:
+        settings = settings_from_env()
+    except PostgresConfigError as exc:
+        return None, str(exc)
+    if settings is None:
+        return None, "POSTGRES_URL is not set."
+    return PostgresImporter(settings, PsycopgConnector()), ""
+
+
+def create_app(
+    store: DataStore | None = None,
+    llm: LLMClient | None = None,
+    postgres: PostgresImporter | None = None,
+) -> FastAPI:
+    """Build the app. Tests pass an in-memory store and fakes.
 
     Args:
         store: Where datasets live. Default: DuckDB at DUCKDB_PATH (or in memory).
         llm: The model client. Default: the provider selected by LLM_PROVIDER.
+        postgres: Imports Postgres tables. Default: from POSTGRES_URL, if it is set.
     """
     if store is None:
         store = DataStore(os.getenv("DUCKDB_PATH", ":memory:"))
     llm_problem = ""
     if llm is None:
         llm, llm_problem = llm_from_env()
+    postgres_problem = ""
+    if postgres is None:
+        postgres, postgres_problem = postgres_from_env()
     app = FastAPI(title="AI Data Analyst", version=__version__)
     hosts = allowed_hosts(os.getenv("ALLOWED_HOSTS", ""))
-    app.state.services = Services(store=store, llm=llm, llm_problem=llm_problem, hosts=hosts)
+    app.state.services = Services(
+        store=store,
+        llm=llm,
+        llm_problem=llm_problem,
+        hosts=hosts,
+        postgres=postgres,
+        postgres_problem=postgres_problem,
+    )
     app.include_router(probes)
     app.include_router(router)
     return app

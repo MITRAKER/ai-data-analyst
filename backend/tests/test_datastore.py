@@ -13,9 +13,13 @@ from app.datastore import (
     MAX_TABLES,
     DatasetError,
     DataStore,
+    StagedColumn,
+    StagedTable,
+    cast_expression,
     parse_csv,
     quote_identifier,
     records,
+    string_literal,
     to_identifier,
     to_table_name,
     unique_names,
@@ -188,6 +192,16 @@ def test_parse_dotenv() -> None:
     assert parse_dotenv(text) == {"A": "1", "B": "two", "C": "three"}
 
 
+def test_parse_dotenv_keeps_the_quotes_that_belong_to_the_value() -> None:
+    text = "A=crm.\"Customers\"\nB='orders, crm.\"Customers\"'\nC=\"'x'\"\nD='\nE=''\n"
+    assert parse_dotenv(text) == {
+        "A": 'crm."Customers"',
+        "B": 'orders, crm."Customers"',
+        "C": "'x'",
+        "D": "'",
+    }
+
+
 def test_load_dotenv_keeps_real_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -228,3 +242,149 @@ def test_read_capped(tmp_path: Path) -> None:
     assert read_capped(path, 4) is None
     with pytest.raises(InvariantError):
         _ = read_capped(path, 0)
+
+
+# ---------- staging and publishing (the Postgres import uses these) ----------
+
+MARK = "Snapshot of"
+
+
+def staged(
+    store: DataStore, key: str, columns: list[StagedColumn], rows: list[tuple[object, ...]]
+) -> None:
+    store.stage(key, columns)
+    frame = pd.DataFrame(rows, columns=[c.name for c in columns]).astype(
+        {c.name: "string" if c.stage_type == "VARCHAR" else "Int64" for c in columns}
+    )
+    store.append(key, frame)
+
+
+def test_names_that_start_with_pg_belong_to_snapshots() -> None:
+    assert to_table_name("pg_orders.csv") == "csv_pg_orders"
+    assert to_table_name("PG Orders.csv") == "csv_pg_orders"
+    assert to_table_name("page.csv") == "page"
+
+
+def test_publish_converts_checks_and_notes_staged_tables() -> None:
+    store = DataStore()
+    columns = [
+        StagedColumn("id", "BIGINT"),
+        StagedColumn("amount", "VARCHAR", "decimal", 6, 2),
+        StagedColumn("measured", "VARCHAR", "decimal"),
+        StagedColumn("huge", "VARCHAR", "double"),
+        StagedColumn("day", "VARCHAR", "date"),
+        StagedColumn("at", "VARCHAR", "timestamp"),
+        StagedColumn("note", "VARCHAR", "text"),
+    ]
+    rows: list[tuple[object, ...]] = [
+        (1, "1234.50", "-0.125", "1" * 45, "2025-01-31", "2025-01-31 12:00:00", "ok"),
+        (2, "NaN", "12", "NaN", "infinity", "0044-03-15 12:00:00 BC", "x" * 10_001),
+        (3, None, "Infinity", "-1.5", "10000-01-01", "9999-12-31 23:59:59.999999", None),
+    ]
+    staged(store, "t0", columns, rows)
+    reports = store.stage_report("t0", columns)
+    assert reports[1] == {"lost": 1, "cut": 0, "digits": 4, "scale": 2}
+    assert reports[2] == {"lost": 1, "cut": 0, "digits": 2, "scale": 3}
+    assert reports[3]["lost"] == 1
+    assert [r["lost"] for r in reports[4:6]] == [2, 1]
+    assert reports[6] == {"lost": 0, "cut": 1, "digits": 0, "scale": 0}
+    settled = [*columns[:2], StagedColumn("measured", "VARCHAR", "decimal", 5, 3), *columns[3:]]
+    table = StagedTable("t0", "pg_t", tuple(settled), f"{MARK} t, it's here")
+    assert store.publish([table], MARK) == []
+    info = store.describe("pg_t")
+    assert info.get("note") == "Snapshot of t, it's here"
+    assert [c["type"] for c in info["columns"]] == [
+        "BIGINT",
+        "DECIMAL(6,2)",
+        "DECIMAL(5,3)",
+        "DOUBLE",
+        "DATE",
+        "TIMESTAMP",
+        "VARCHAR",
+    ]
+    values = store.run_query(
+        'SELECT amount, measured, huge, CAST(day AS VARCHAR), CAST("at" AS VARCHAR), '
+        "length(note) FROM pg_t ORDER BY id",
+        5,
+    )["rows"]
+    assert values == [
+        [1234.5, -0.125, 1.11111111111111e44, "2025-01-31", "2025-01-31 12:00:00", 2],
+        [None, 12.0, None, None, None, 10_001],
+        [None, None, -1.5, None, "9999-12-31 23:59:59.999999", None],
+    ]
+    assert store.list_tables() == ["pg_t"]  # the staging area is not a dataset
+    store.drop_staging()
+    store.drop_staging()  # nothing left to drop is fine
+
+
+def test_publish_replaces_marked_datasets_all_at_once() -> None:
+    store = DataStore()
+    _ = store.load_csv("sales.csv", b"a\n1\n")
+    one = [StagedColumn("id", "BIGINT")]
+    staged(store, "t0", one, [(1,)])
+    staged(store, "t1", one, [(2,)])
+    tables = [
+        StagedTable("t0", "pg_a", tuple(one), MARK),
+        StagedTable("t1", "pg_b", tuple(one), MARK),
+    ]
+    assert store.publish(tables, MARK) == []
+    assert store.publish(tables[:1], MARK) == ["pg_b"]
+    assert store.list_tables() == ["pg_a", "sales"]
+    assert store.drop_marked(MARK) == ["pg_a"]
+    assert store.drop_marked(MARK) == []
+    assert store.list_tables() == ["sales"]
+
+
+def test_publish_never_replaces_another_dataset(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = DataStore()
+    _ = store.load_csv("sales.csv", b"a\n1\n")
+    one = [StagedColumn("id", "BIGINT")]
+    staged(store, "t0", one, [(1,)])
+    taken = StagedTable("t0", "sales", tuple(one), MARK)
+    with pytest.raises(DatasetError, match=r"belong to other datasets: sales\. Nothing was"):
+        _ = store.publish([taken], MARK)
+    monkeypatch.setattr("app.datastore.MAX_TABLES", 1)
+    with pytest.raises(DatasetError, match="more than 1 datasets"):
+        _ = store.publish([StagedTable("t0", "pg_new", tuple(one), MARK)], MARK)
+    assert store.list_tables() == ["sales"]
+
+
+def test_a_failed_publish_leaves_nothing_half_written() -> None:
+    store = DataStore()
+    one = [StagedColumn("id", "BIGINT")]
+    staged(store, "t0", one, [(1,)])
+    good = StagedTable("t0", "pg_a", tuple(one), MARK)
+    missing = StagedTable("t9", "pg_b", tuple(one), MARK)  # never staged
+    with pytest.raises(DatasetError, match="Could not store the datasets"):
+        _ = store.publish([good, missing], MARK)
+    assert store.list_tables() == []
+
+
+def test_a_report_on_columns_that_need_no_check_is_one_row_of_zeros() -> None:
+    store = DataStore()
+    columns = [StagedColumn("id", "BIGINT"), StagedColumn("count", "BIGINT")]
+    staged(store, "t0", columns, [(1, 10), (2, 20), (3, None)])
+    zero = {"lost": 0, "cut": 0, "digits": 0, "scale": 0}
+    assert store.stage_report("t0", columns) == [zero, zero]
+
+
+def test_staging_errors_become_dataset_errors() -> None:
+    store = DataStore()
+    one = [StagedColumn("id", "BIGINT")]
+    store.stage("t0", one)
+    with pytest.raises(DatasetError, match="Could not store the rows"):
+        store.append("t0", pd.DataFrame({"a": ["x"], "b": ["y"]}))
+    with pytest.raises(DatasetError, match="Could not check the rows"):
+        _ = store.stage_report("t9", one)
+
+
+def test_staged_columns_are_checked() -> None:
+    with pytest.raises(InvariantError, match="only text is converted"):
+        _ = StagedColumn("a", "BIGINT", "date")
+    with pytest.raises(InvariantError, match="unsafe name"):
+        _ = StagedColumn("A b", "BIGINT")
+    with pytest.raises(InvariantError, match="measure the digits"):
+        _ = cast_expression(StagedColumn("a", "VARCHAR", "decimal"))
+    assert string_literal("it's") == "'it''s'"
+    with pytest.raises(InvariantError):
+        _ = string_literal("a\x00b")
