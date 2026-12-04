@@ -39,7 +39,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from app import __version__
 from app.agent.charts import Chart
 from app.agent.events import AgentEvent, error_event
-from app.agent.llm import AgentConfigError, LLMClient, claude_client_from_env
+from app.agent.llm import AgentConfigError, LLMClient, llm_client_from_env
 from app.agent.orchestrator import DataAnalystAgent
 from app.config import load_dotenv
 from app.datastore import MAX_UPLOAD_BYTES, DatasetError, DatasetInfo, DataStore, QueryPayload
@@ -391,9 +391,9 @@ def summarize(events: list[AgentEvent]) -> AskResponse:
 
 
 def llm_from_env() -> tuple[LLMClient | None, str]:
-    """The real Claude client, or None and the reason it can't be built."""
+    """The selected provider client, or None and the reason it can't be built."""
     try:
-        client = claude_client_from_env()
+        client = llm_client_from_env()
     except AgentConfigError as exc:
         return None, str(exc)
     return client, ""
@@ -419,7 +419,7 @@ def create_app(
 
     Args:
         store: Where datasets live. Default: DuckDB at DUCKDB_PATH (or in memory).
-        llm: The model client. Default: Claude, if ANTHROPIC_API_KEY is set.
+        llm: The model client. Default: the provider selected by LLM_PROVIDER.
         postgres: Imports Postgres tables. Default: from POSTGRES_URL, if it is set.
     """
     if store is None:

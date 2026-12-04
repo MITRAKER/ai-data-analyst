@@ -27,10 +27,18 @@ def store(sample_bytes: bytes) -> DataStore:
 @pytest.fixture(autouse=True)
 def no_real_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
     """Tests never talk to the real API, even if a developer has a key set."""
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
-    monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
-    monkeypatch.delenv("AGENT_EFFORT", raising=False)
+    # Explicit blanks also prevent CLI load_dotenv() from restoring real keys
+    # from a developer's root .env file after this fixture runs.
+    for name in (
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_MODEL",
+        "AGENT_EFFORT",
+        "LLM_PROVIDER",
+        "GEMINI_API_KEY",
+        "GEMINI_MODEL",
+    ):
+        monkeypatch.setenv(name, "")
 
 
 @pytest.fixture(autouse=True)

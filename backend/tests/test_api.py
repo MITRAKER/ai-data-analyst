@@ -228,6 +228,31 @@ def test_ask_reports_failure(sample_bytes: bytes) -> None:
     }
 
 
+@pytest.mark.parametrize("endpoint", ["/ask", "/ask/stream"])
+def test_answer_guard_withholds_unsupported_extra_metric_at_api_boundary(
+    sample_bytes: bytes, endpoint: str
+) -> None:
+    llm = FakeLLM(
+        [
+            reply(
+                tool_use("t1", "query_database", sql="SELECT COUNT(*) AS n FROM sales", purpose="")
+            ),
+            reply(text("2,000 rows. Total revenue was 999.00."), stop="end_turn"),
+        ]
+    )
+    response = ask_client(llm, sample_bytes).post(endpoint, json={"question": "How many rows?"})
+    assert response.status_code == 200
+    assert "999.00" not in response.text
+    if endpoint == "/ask":
+        assert response.json()["ok"] is False
+        assert "withheld" in response.json()["answer"]
+    else:
+        events = sse_events(response.text)
+        assert not any(name == "answer" for name, _ in events)
+        assert events[-1][0] == "error"
+        assert events[-1][1]["guardrail_code"] == "unsupported_numeric_claim"
+
+
 def test_ask_validates_datasets_and_question(sample_bytes: bytes) -> None:
     api = ask_client(FakeLLM([]), sample_bytes)
     assert api.post("/ask", json={"question": "hi?", "datasets": ["nope"]}).status_code == 404

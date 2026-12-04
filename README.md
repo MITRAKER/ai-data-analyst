@@ -70,6 +70,25 @@ have the proxy pass on the `Host` header unchanged (in nginx,
 `proxy_set_header Host $http_host;`). [SECURITY.md](SECURITY.md#the-web-ui)
 explains why.
 
+## Choose the model provider
+
+The default provider is still Claude. To use Gemini, set these in the root `.env`
+file before starting the app or CLI:
+
+```dotenv
+LLM_PROVIDER=gemini
+GEMINI_API_KEY=your-google-ai-studio-key
+GEMINI_MODEL=gemini-3.5-flash-lite
+```
+
+Get a key from [Google AI Studio](https://aistudio.google.com/apikey). A Claude key
+cannot authenticate to Gemini. The model is configurable; free-tier access and
+quotas depend on the model and your Google project. Review Google's current
+[pricing and free-tier terms](https://aistudio.google.com/docs/pricing) before use.
+This adapter uses native function calls, keeps thought signatures between tool
+turns, and does not silently fall back to another provider or retry quota errors.
+Restart the running app after changing provider settings.
+
 ## Run it locally
 
 For development you need [uv](https://docs.astral.sh/uv/getting-started/installation/),
@@ -149,6 +168,35 @@ name, on every route but `/health`). To call it under another name or address,
 add `-e ALLOWED_HOSTS=that.name` to `docker run`.
 
 ## Quality
+
+### Enforced analytics guardrails
+
+Each question now has its own selected-dataset scope, evidence ledger and run budget.
+All three SQL-backed tools enforce the selected tables before execution. Numerical
+final claims must be supported by successful structured results or trusted metadata;
+unsupported answers are withheld. Failed tools, uploaded instruction strings and
+arbitrary Python stdout do not become numerical evidence. A cut-off answer is also
+withheld, and truncated intermediate results carry a visible caveat.
+
+Defaults are 6 model requests, 12 admitted tool calls, 2 identical tool calls,
+40,000 reported tokens and a 45-second run deadline check. Native provider calls
+receive remaining time/output allowances. Known credentials are redacted from
+provider errors, and bounded calls have no automatic paid/provider fallback.
+
+Run the offline adversarial harness with no key or provider requests:
+
+```bash
+make safety-harness
+# Without make, from backend/:
+uv run python -m evals.safety_harness --output ../artifacts/safety-harness.json
+```
+
+The JSON report and exit status check real execution boundaries using deliberately
+bad scripted replies. The tests include a disabled-guard negative control. This is
+application enforcement testing, separate from live-model accuracy. Numerical
+provenance does not prove that the SQL computes the right business metric; native
+socket timeouts are not hard process preemption, and input-token usage is known
+only after a reply. See [guardrail policy and limitations](docs/GUARDRAILS.md).
 
 Every pull request has to pass these checks before it is merged:
 

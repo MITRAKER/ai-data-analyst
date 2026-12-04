@@ -33,6 +33,7 @@ import duckdb
 import pandas as pd
 
 from app.invariants import require
+from app.sql_filters import NumericFilter, extract_numeric_filters
 from app.sql_guard import UnsafeSQLError, ensure_read_only
 from app.watchdog import Watchdog
 
@@ -45,6 +46,12 @@ MAX_SAMPLE_ROWS: Final = 20
 QUERY_TIMEOUT_S: Final = 30.0
 MEMORY_LIMIT: Final = "2GB"
 DATE_SNIFF_ROWS: Final = 50
+MAX_SCOPE_AST_BYTES: Final = 2_000_000
+MAX_SCOPE_NODES: Final = 50_000
+MAX_SCOPE_CTES: Final = 100
+SCOPE_INSPECTION_COLUMNS: Final = 3
+SCOPED_TABLE_REFS: Final = frozenset({"EMPTY", "BASE_TABLE", "JOIN", "SUBQUERY", "EXPRESSION_LIST"})
+SCOPE_DENIED: Final = "SQL references a dataset outside the selected scope."
 MAX_NOTE_CHARS: Final = 1_000
 MAX_CELL_CHARS: Final = 10_000  # a longer text from a staged table is cut, and ends with "…"
 MAX_DECIMAL_DIGITS: Final = 38  # DuckDB's largest DECIMAL
@@ -78,12 +85,17 @@ class ColumnInfo(TypedDict):
     type: str
 
 
-class DatasetInfo(TypedDict):
-    """What we know about a dataset: its schema, size, a few sample rows, and its note."""
+class DatasetSchema(TypedDict):
+    """Dataset name and typed columns, available without reading rows."""
 
     name: str
-    row_count: int
     columns: list[ColumnInfo]
+
+
+class DatasetInfo(DatasetSchema):
+    """Dataset description with size and a preview in addition to the schema."""
+
+    row_count: int
     sample: list[list[object]]
     note: NotRequired[str]
 
@@ -330,6 +342,94 @@ def parse_date_columns(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def scope_ctes(value: object) -> list[tuple[str, object]]:
+    """Read ordered CTE bindings from DuckDB's native serialized SQL tree."""
+    if not isinstance(value, dict) or not isinstance(value.get("map"), list):
+        raise UnsafeSQLError("Could not validate SQL dataset scope: unsupported CTE structure.")
+    entries = value["map"]
+    if len(entries) > MAX_SCOPE_CTES:
+        raise UnsafeSQLError("SQL dataset scope contains too many CTEs.")
+    bindings: list[tuple[str, object]] = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("key"), str):
+            raise UnsafeSQLError("Could not validate SQL dataset scope: invalid CTE binding.")
+        definition = entry.get("value")
+        if not isinstance(definition, dict) or not isinstance(definition.get("query_node"), dict):
+            raise UnsafeSQLError("Could not validate SQL dataset scope: invalid CTE query.")
+        bindings.append((entry["key"].casefold(), definition["query_node"]))
+    return bindings
+
+
+def validate_scope_source(
+    node: dict[str, object], allowed: frozenset[str], ctes: frozenset[str], catalog: str
+) -> None:
+    """Admit selected base tables and lexical CTEs, rejecting dynamic data sources."""
+    raw_kind = node.get("type")
+    kind = raw_kind if isinstance(raw_kind, str) else ""
+    if kind in {"TABLE_FUNCTION", "RECURSIVE_CTE_NODE"}:
+        raise UnsafeSQLError(
+            "Table functions and recursive CTEs are not allowed in selected scope."
+        )
+    if "alias" in node and "sample" in node and kind not in SCOPED_TABLE_REFS:
+        raise UnsafeSQLError("Could not validate SQL dataset scope: unsupported table reference.")
+    if kind != "BASE_TABLE":
+        return
+    table = node.get("table_name")
+    schema = node.get("schema_name", "")
+    database = node.get("catalog_name", "")
+    if not isinstance(table, str) or not isinstance(schema, str) or not isinstance(database, str):
+        raise UnsafeSQLError("Could not validate SQL dataset scope: invalid table reference.")
+    table, schema, database = table.casefold(), schema.casefold(), database.casefold()
+    if not schema and not database and table in ctes:
+        return
+    if table not in allowed or schema not in {"", "main"} or database not in {"", catalog}:
+        raise UnsafeSQLError(SCOPE_DENIED)
+
+
+def parse_scope_tree(text: str) -> dict[str, object]:
+    """Require a bounded, complete native parse instead of accepting an empty AST."""
+    if len(text) > MAX_SCOPE_AST_BYTES:
+        raise UnsafeSQLError("SQL dataset scope tree exceeds its byte limit.")
+    try:
+        tree = json.loads(text)
+    except (json.JSONDecodeError, RecursionError) as exc:
+        raise UnsafeSQLError("Could not validate SQL dataset scope.") from exc
+    if not isinstance(tree, dict) or tree.get("error") is not False:
+        raise UnsafeSQLError("Could not validate SQL dataset scope.")
+    statements = tree.get("statements")
+    if not isinstance(statements, list) or len(statements) != 1:
+        raise UnsafeSQLError("Could not validate SQL dataset scope: missing statement.")
+    statement = statements[0]
+    if not isinstance(statement, dict) or not isinstance(statement.get("node"), dict):
+        raise UnsafeSQLError("Could not validate SQL dataset scope: missing query node.")
+    return tree
+
+
+def validate_scope_tree(tree: object, allowed: frozenset[str], catalog: str) -> None:
+    """Walk a bounded native AST with lexical CTE visibility; never recurse."""
+    require(bool(catalog), "scope checking needs the current database name")
+    pending: list[tuple[object, frozenset[str]]] = [(tree, frozenset())]
+    for _ in range(MAX_SCOPE_NODES):
+        if not pending:
+            return
+        value, visible = pending.pop()
+        if isinstance(value, dict):
+            node = dict(value)
+            validate_scope_source(node, allowed, visible, catalog)
+            bindings = scope_ctes(node["cte_map"]) if "cte_map" in node else []
+            for name, query in bindings:
+                pending.append((query, visible))
+                visible = visible | {name}
+            if len(visible) > MAX_SCOPE_CTES:
+                raise UnsafeSQLError("SQL dataset scope contains too many visible CTEs.")
+            pending.extend((child, visible) for key, child in node.items() if key != "cte_map")
+        elif isinstance(value, list):
+            pending.extend((child, visible) for child in value)
+        if len(pending) > MAX_SCOPE_NODES:
+            raise UnsafeSQLError("SQL dataset scope tree exceeds its size limit.")
+    raise UnsafeSQLError("SQL dataset scope tree exceeds its processing limit.")
+
+
 class QueryWatchdog(Watchdog):
     """Interrupts a DuckDB query that runs longer than a time limit.
 
@@ -343,6 +443,14 @@ class QueryWatchdog(Watchdog):
     @override
     def on_timeout(self) -> None:
         self._con.interrupt()
+
+
+def relation_columns(relation: duckdb.DuckDBPyRelation) -> list[ColumnInfo]:
+    """Read column metadata without evaluating the relation's rows."""
+    return [
+        ColumnInfo(name=name, type=str(kind))
+        for name, kind in zip(relation.columns, relation.types, strict=True)
+    ]
 
 
 class DataStore:
@@ -395,6 +503,18 @@ class DataStore:
         with self._lock:
             return list(self._notes())
 
+    def _require_dataset(self, table: str) -> None:
+        """Require a dataset while the connection lock is held."""
+        if table not in self._notes():
+            raise DatasetError(f"Unknown dataset: {table}")
+
+    def describe_schema(self, table: str) -> DatasetSchema:
+        """Return selected table columns without counting or sampling data rows."""
+        with self._lock:
+            self._require_dataset(table)
+            relation = self._con.table(quote_identifier(table))
+            return DatasetSchema(name=table, columns=relation_columns(relation))
+
     def describe(self, table: str, sample_rows: int = 5) -> DatasetInfo:
         """Schema, row count, a few sample rows and the note.
 
@@ -409,10 +529,7 @@ class DataStore:
             if table not in notes:
                 raise DatasetError(f"Unknown dataset: {table}")
             relation = self._con.table(quote_identifier(table))
-            columns = [
-                ColumnInfo(name=name, type=str(kind))
-                for name, kind in zip(relation.columns, relation.types, strict=True)
-            ]
+            columns = relation_columns(relation)
             counts = relation.aggregate("count(*)").fetchall()
             sample = relation.limit(sample_rows).df()
         require(len(counts) == 1, "count(*) must return one row")
@@ -571,19 +688,33 @@ class DataStore:
         except duckdb.Error as exc:
             raise DatasetError(f"Could not store the datasets: {exc}") from exc
 
-    def query_df(self, sql: str, max_rows: int) -> tuple[pd.DataFrame, bool]:
+    def query_df(
+        self,
+        sql: str,
+        max_rows: int,
+        *,
+        allowed_tables: Sequence[str] | None = None,
+        observed_filters: list[NumericFilter] | None = None,
+    ) -> tuple[pd.DataFrame, bool]:
         """Run one read-only SELECT and return (rows, truncated).
+
+        A supplied dataset allowlist is enforced before the model's query
+        executes. It admits selected physical tables, joins, and nonrecursive
+        CTEs; dynamic table sources are denied. None keeps standalone behavior.
 
         Raises:
             UnsafeSQLError: If the SQL is not a single SELECT, fails, or runs
-                longer than the time limit.
+                longer than the time limit, or violates the selected scope.
         """
         require(0 < max_rows <= MAX_RESULT_ROWS, f"max_rows out of range: {max_rows}")
         cleaned = ensure_read_only(sql)
+        tree: dict[str, object] | None = None
         with self._lock:
             watchdog = QueryWatchdog(self._con, self._timeout_s)
             watchdog.start()
             try:
+                if allowed_tables is not None:
+                    tree = self._ensure_selected_scope(cleaned, allowed_tables)
                 # Ask for one extra row so we can tell the caller the result was cut off.
                 df = self._con.sql(cleaned).limit(max_rows + 1).df()
             except duckdb.InterruptException as exc:
@@ -596,11 +727,54 @@ class DataStore:
                 raise UnsafeSQLError(f"SQL error: {exc}") from exc
             finally:
                 _ = watchdog.finish()
+        if observed_filters is not None and tree is not None:
+            observed_filters.extend(extract_numeric_filters(tree))
         return df.head(max_rows), len(df) > max_rows
 
-    def run_query(self, sql: str, max_rows: int) -> QueryPayload:
+    def _ensure_selected_scope(self, sql: str, allowed_tables: Sequence[str]) -> dict[str, object]:
+        """Check native references before binding or executing any model-written SQL.
+
+        Called with the datastore lock held. Native parsing rejects dynamic
+        sources without binding their arguments. Nonrecursive
+        CTE names are visible only in their lexical scope and after definition.
+        This is a per-analysis dataset boundary, not user/tenant authentication.
+        """
+        rows = self._con.execute(
+            "SELECT json_serialize_sql(?), current_database(), "
+            "(SELECT coalesce(list(table_name), []::VARCHAR[]) FROM information_schema.tables "
+            "WHERE table_schema = 'main' AND table_type = 'BASE TABLE')",
+            [sql],
+        ).fetchall()
+        if len(rows) != 1:
+            raise UnsafeSQLError("Could not validate SQL dataset scope.")
+        row = rows[0]
+        if (
+            len(row) != SCOPE_INSPECTION_COLUMNS
+            or not isinstance(row[0], str)
+            or not isinstance(row[1], str)
+            or not isinstance(row[2], list)
+        ):
+            raise UnsafeSQLError("Could not validate SQL dataset scope.")
+        tree = parse_scope_tree(row[0])
+        allowed = frozenset(name.casefold() for name in allowed_tables)
+        known = frozenset(name.casefold() for name in row[2] if isinstance(name, str))
+        if not allowed.issubset(known):
+            raise UnsafeSQLError("Selected scope contains an unknown or unsupported dataset.")
+        validate_scope_tree(tree, allowed, row[1].casefold())
+        return tree
+
+    def run_query(
+        self,
+        sql: str,
+        max_rows: int,
+        *,
+        allowed_tables: Sequence[str] | None = None,
+        observed_filters: list[NumericFilter] | None = None,
+    ) -> QueryPayload:
         """Run one read-only SELECT and return the result in a JSON-ready shape."""
-        df, truncated = self.query_df(sql, max_rows)
+        df, truncated = self.query_df(
+            sql, max_rows, allowed_tables=allowed_tables, observed_filters=observed_filters
+        )
         return QueryPayload(
             columns=[str(c) for c in df.columns],
             rows=records(df),
