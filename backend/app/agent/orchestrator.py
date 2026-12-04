@@ -188,7 +188,7 @@ def describe_table(info: DatasetInfo) -> str:
     listed = ", ".join(f"{c['name']} ({c['type']})" for c in columns)
     more = len(info["columns"]) - len(columns)
     if more > 0:
-        listed += f", and {more:,} more (see information_schema.columns)"
+        listed += f", and {more:,} more (use SELECT * with LIMIT 0 to list them)"
     rows = (row[: len(columns)] for row in info["sample"])
     sample = "\n".join("    [" + ", ".join(short_value(v) for v in row) + "]" for row in rows)
     note = f"\n  Note: {info['note']}" if "note" in info else ""
@@ -211,7 +211,7 @@ def load_schema_context(store: DataStore, tables: Sequence[str]) -> tuple[str, l
             rest = ", ".join(f"`{name}`" for name in tables[index:])
             parts.append(
                 f"Not described here, to keep this short: {rest}. "
-                "Query information_schema.columns to see their columns."
+                "Use SELECT * with LIMIT 0 on a selected table to see its column names."
             )
             break
         parts.append(part)

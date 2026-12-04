@@ -338,13 +338,13 @@ def test_schema_context_shows_notes_and_stays_short(monkeypatch: pytest.MonkeyPa
     _ = store._con.execute("COMMENT ON TABLE small IS 'Snapshot of a table'")
     context = build_schema_context(store, ["small", "wide"])
     assert "Table `small` (1 rows)\n  Note: Snapshot of a table\n  Columns: a (BIGINT)" in context
-    assert "c199 (VARCHAR), and 5 more (see information_schema.columns)" in context
+    assert "c199 (VARCHAR), and 5 more (use SELECT * with LIMIT 0 to list them)" in context
     assert "'" + "x" * 198 + "…" in context
     assert "x" * 200 not in context
     monkeypatch.setattr("app.agent.orchestrator.MAX_SCHEMA_CHARS", 1_000)
     context = build_schema_context(store, ["small", "wide"])
     assert "Table `small`" in context
-    assert "Not described here, to keep this short: `wide`. Query information_schema" in context
+    assert "Not described here, to keep this short: `wide`. Use SELECT * with LIMIT 0" in context
 
 
 def test_a_dataset_that_is_gone_ends_the_run_with_an_error() -> None:
