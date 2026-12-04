@@ -50,10 +50,13 @@ class Recorder:
         self.requests.append(request)
         return httpx2.Response(self.status, json=self.body)
 
-    def client(self, settings: ClaudeSettings | None = None) -> ClaudeClient:
-        transport = httpx2.MockTransport(self.handle)
+    def client(
+        self, settings: ClaudeSettings | None = None, *, max_retries: int = 0
+    ) -> ClaudeClient:
+        mock_credential = "test-key"
+        http_client = httpx2.Client(transport=httpx2.MockTransport(self.handle))
         sdk = anthropic.Anthropic(
-            api_key="test-key", http_client=httpx2.Client(transport=transport), max_retries=0
+            api_key=mock_credential, http_client=http_client, max_retries=max_retries
         )
         return ClaudeClient(sdk, settings or ClaudeSettings())
 
@@ -171,12 +174,7 @@ def test_bounded_claude_uses_native_options_and_omits_server_fallback(
 
 def test_bounded_claude_disables_existing_sdk_retries_and_sanitizes_error() -> None:
     server = Recorder(500, {"error": {"type": "api_error", "message": "secret-test-key"}})
-    sdk = anthropic.Anthropic(
-        api_key="test-key",
-        http_client=httpx2.Client(transport=httpx2.MockTransport(server.handle)),
-        max_retries=2,
-    )
-    client = ClaudeClient(sdk, ClaudeSettings())
+    client = server.client(max_retries=2)
     with pytest.raises(LLMError, match=r"Claude API error \(500\)\.") as found:
         _ = client.create_message_bounded(
             "s",
@@ -187,7 +185,7 @@ def test_bounded_claude_disables_existing_sdk_retries_and_sanitizes_error() -> N
         )
     assert "secret-test-key" not in str(found.value)
     assert len(server.requests) == 1
-    assert sdk.max_retries == 2
+    assert client._sdk.max_retries == 2
 
 
 def test_bounded_claude_respects_smaller_settings_and_validates_allowance() -> None:
