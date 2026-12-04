@@ -11,8 +11,10 @@ from fastapi.testclient import TestClient
 from app.agent.events import AgentEvent
 from app.datastore import DataStore
 from app.invariants import InvariantError
-from app.main import allowed_hosts, create_app, llm_from_env, summarize
+from app.main import allowed_hosts, create_app, llm_from_env, postgres_from_env, summarize
+from app.postgres import PostgresError, PostgresImporter, PostgresSettings, parse_tables
 from tests.fakes import FakeLLM, reply, text, tool_use
+from tests.postgres_fakes import FakeConnector, FakeDatabase, small_table
 
 
 @pytest.fixture(autouse=True)
@@ -362,3 +364,91 @@ def test_api_uses_the_real_client_when_a_key_is_set(monkeypatch: pytest.MonkeyPa
     llm, problem = llm_from_env()
     assert llm is not None
     assert problem == ""
+
+
+# ---------- Postgres ----------
+
+PG_URL = "postgresql://reader:pw@db.example.com/shop"  # pragma: allowlist secret
+
+
+def postgres_client(
+    connector: FakeConnector, tables: str = "a", store: DataStore | None = None
+) -> TestClient:
+    settings = PostgresSettings(url=PG_URL, tables=parse_tables(tables))
+    importer = PostgresImporter(settings, connector, cooldown_s=0)
+    return TestClient(create_app(store or DataStore(":memory:"), FakeLLM([]), importer))
+
+
+def test_postgres_status_without_a_url(client: TestClient) -> None:
+    assert client.get("/postgres").json() == {
+        "configured": False,
+        "detail": "POSTGRES_URL is not set.",
+        "tls": None,
+        "tables": [],
+        "schemas": [],
+        "last_import": None,
+    }
+    assert client.post("/postgres/import").status_code == 503
+
+
+def test_postgres_import_status_and_delete() -> None:
+    client = postgres_client(FakeConnector(FakeDatabase([small_table("a")])))
+    status = client.get("/postgres").json()
+    assert status == {
+        "configured": True,
+        "detail": "",
+        "tls": "verified",
+        "tables": ["public.a"],
+        "schemas": ["public"],
+        "last_import": None,
+    }
+    res = client.post("/postgres/import")
+    assert res.status_code == 200
+    body = res.json()
+    assert [(t["name"], t["source"], t["row_count"]) for t in body["tables"]] == [
+        ("pg_a", "public.a", 2)
+    ]
+    status = client.get("/postgres").json()
+    assert status["last_import"] == body
+    assert "db.example.com" not in json.dumps(status)  # nor the user and password
+    assert "reader" not in json.dumps(status)
+    assert client.get("/datasets").json() == {"datasets": ["pg_a"]}
+    sent_from_elsewhere = {"Origin": "https://evil.example"}
+    assert client.delete("/postgres/snapshots", headers=sent_from_elsewhere).status_code == 403
+    assert client.delete("/postgres/snapshots").json() == {"removed": ["pg_a"]}
+    assert client.get("/datasets").json() == {"datasets": []}
+
+
+def test_postgres_import_errors() -> None:
+    failing = postgres_client(FakeConnector(error=PostgresError("Postgres refused the login.")))
+    res = failing.post("/postgres/import")
+    assert (res.status_code, res.json()["detail"]) == (502, "Postgres refused the login.")
+
+    store = DataStore(":memory:")
+    _ = store._con.execute("CREATE TABLE pg_a AS SELECT 1 AS a")  # not a snapshot
+    taken = postgres_client(FakeConnector(FakeDatabase([small_table("a")])), store=store)
+    res = taken.post("/postgres/import")
+    assert res.status_code == 409
+    assert "belong to other datasets" in res.json()["detail"]
+
+    settings = PostgresSettings(url=PG_URL, tables=parse_tables("a"))
+    paced = PostgresImporter(settings, FakeConnector(FakeDatabase([small_table("a")])))
+    busy = TestClient(create_app(DataStore(":memory:"), FakeLLM([]), paced))
+    assert busy.post("/postgres/import").status_code == 200
+    res = busy.post("/postgres/import")
+    assert res.status_code == 409
+    assert "just ended" in res.json()["detail"]
+
+
+def test_postgres_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert postgres_from_env() == (None, "POSTGRES_URL is not set.")
+    monkeypatch.setenv("POSTGRES_URL", "postgresql://u@h/db?bogus_option=1")
+    importer, problem = postgres_from_env()
+    assert importer is None
+    assert "not a valid connection string" in problem
+    monkeypatch.setenv("POSTGRES_URL", "postgresql://u@h/db?sslmode=disable")
+    importer, problem = postgres_from_env()
+    assert importer is not None
+    assert problem == ""
+    client = TestClient(create_app(DataStore(":memory:"), FakeLLM([])))
+    assert client.get("/postgres").json()["tls"] == "off"

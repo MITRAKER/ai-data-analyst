@@ -11,6 +11,11 @@ Safety model (important, because an AI model writes some of the SQL):
 2. Only a single read-only statement is accepted (see sql_guard.py).
 3. Every resource has a limit (Power of Ten rule 3): file size, rows, columns,
    tables, result rows, DuckDB's memory, and the time a query may run.
+
+A dataset can carry a note, such as where it came from. The note is shown with
+the dataset's schema, to the agent too. Snapshots of Postgres tables (see
+postgres.py) arrive in a staging area first, a schema that is not a dataset,
+and are then published all together, in one transaction.
 """
 
 from __future__ import annotations
@@ -20,7 +25,9 @@ import json
 import re
 import threading
 from collections.abc import Sequence
-from typing import Final, NotRequired, TypedDict, override
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Final, Literal, NotRequired, TypedDict, override
 
 import duckdb
 import pandas as pd
@@ -38,6 +45,22 @@ MAX_SAMPLE_ROWS: Final = 20
 QUERY_TIMEOUT_S: Final = 30.0
 MEMORY_LIMIT: Final = "2GB"
 DATE_SNIFF_ROWS: Final = 50
+MAX_NOTE_CHARS: Final = 1_000
+MAX_CELL_CHARS: Final = 10_000  # a longer text from a staged table is cut, and ends with "…"
+MAX_DECIMAL_DIGITS: Final = 38  # DuckDB's largest DECIMAL
+STAGING_SCHEMA: Final = "_staging"  # not a dataset: list_tables() never shows it
+SNAPSHOT_PREFIX: Final = "pg_"  # reserved for Postgres snapshots: a CSV never gets such a name
+CUT_MARK: Final = "…"
+# A number as Postgres writes a numeric: no exponent, and not NaN or Infinity.
+NUMBER_PATTERN: Final = r"-?[0-9]+(\.[0-9]+)?"
+# A float may also have an exponent, as in 1.5e+20.
+FLOAT_PATTERN: Final = NUMBER_PATTERN + r"([eE][-+]?[0-9]+)?"
+TIME_BOUNDS: Final = MappingProxyType(
+    {
+        "date": ("0001-01-01", "9999-12-31"),
+        "timestamp": ("0001-01-01", "9999-12-31 23:59:59.999999"),
+    }
+)
 
 _IDENTIFIER: Final = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 _NOT_IDENTIFIER_CHARS: Final = re.compile(r"[^a-z0-9]+")
@@ -56,12 +79,59 @@ class ColumnInfo(TypedDict):
 
 
 class DatasetInfo(TypedDict):
-    """What we know about a dataset: its schema, size and a few sample rows."""
+    """What we know about a dataset: its schema, size, a few sample rows, and its note."""
 
     name: str
     row_count: int
     columns: list[ColumnInfo]
     sample: list[list[object]]
+    note: NotRequired[str]
+
+
+type StageType = Literal["BIGINT", "BOOLEAN", "VARCHAR"]
+# What a staged VARCHAR column becomes when it is published:
+# keep (as it is), text (long values cut), date, timestamp, decimal, double.
+type Cast = Literal["keep", "text", "date", "timestamp", "decimal", "double"]
+
+
+@dataclass(frozen=True, slots=True)
+class StagedColumn:
+    """A column of a staged table: how its values arrive, and what they become.
+
+    A "decimal" column with precision 0 has no fixed precision yet: publish it
+    only after stage_report() has measured its digits (see postgres.py).
+    """
+
+    name: str
+    stage_type: StageType
+    cast: Cast = "keep"
+    precision: int = 0  # "decimal" only: digits in all, 1 to 38
+    scale: int = 0  # "decimal" only: digits after the point
+
+    def __post_init__(self) -> None:
+        require(_IDENTIFIER.fullmatch(self.name) is not None, f"unsafe name: {self.name!r}")
+        require(self.cast == "keep" or self.stage_type == "VARCHAR", "only text is converted")
+        require(0 <= self.precision <= MAX_DECIMAL_DIGITS, f"precision {self.precision}")
+        require(0 <= self.scale <= max(self.precision, 0), f"scale {self.scale}")
+
+
+@dataclass(frozen=True, slots=True)
+class StagedTable:
+    """A staged table, ready to be published as a dataset with a note."""
+
+    key: str  # its name in the staging area
+    name: str  # its name as a dataset
+    columns: tuple[StagedColumn, ...]
+    note: str
+
+
+class ColumnReport(TypedDict):
+    """What publishing does to one staged column."""
+
+    lost: int  # values that become NULL: they don't fit the column's type
+    cut: int  # texts that are cut to MAX_CELL_CHARS
+    digits: int  # "decimal": the most digits before the point
+    scale: int  # "decimal": the most digits after the point
 
 
 class QueryPayload(TypedDict):
@@ -94,15 +164,88 @@ def to_identifier(text: str, fallback: str) -> str:
 
 
 def to_table_name(filename: str) -> str:
-    """Turn 'Sales Report 2024.csv' into a safe table name: 'sales_report_2024'."""
+    """Turn 'Sales Report 2024.csv' into a safe table name: 'sales_report_2024'.
+
+    Names that start with pg_ belong to Postgres snapshots, so 'pg_orders.csv'
+    becomes 'csv_pg_orders': an upload never replaces a snapshot, or the reverse.
+    """
     stem = filename.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0]
-    return to_identifier(stem, "dataset")
+    name = to_identifier(stem, "dataset")
+    return to_identifier(f"csv_{name}", "dataset") if name.startswith(SNAPSHOT_PREFIX) else name
 
 
 def quote_identifier(name: str) -> str:
     """Wrap a table name in double quotes after checking it is a safe identifier."""
     require(_IDENTIFIER.fullmatch(name) is not None, f"unsafe SQL identifier: {name!r}")
     return f'"{name}"'
+
+
+def string_literal(text: str) -> str:
+    """Text as an SQL string literal: it's -> 'it''s'.
+
+    Only for COMMENT ON, the one statement that takes no parameters.
+    """
+    require(len(text) <= MAX_NOTE_CHARS, f"longer than {MAX_NOTE_CHARS} characters")
+    require("\x00" not in text, "a NUL character")
+    return "'" + text.replace("'", "''") + "'"
+
+
+def staged_name(key: str) -> str:
+    """A staged table's full name: _staging."t0"."""
+    return f"{STAGING_SCHEMA}.{quote_identifier(key)}"
+
+
+def cast_expression(column: StagedColumn) -> str:
+    """The SQL that turns a staged column into its published value."""
+    name = quote_identifier(column.name)
+    match column.cast:
+        case "keep":
+            return name
+        case "text":
+            return (
+                f"CASE WHEN length({name}) > {MAX_CELL_CHARS} "
+                f"THEN left({name}, {MAX_CELL_CHARS}) || '{CUT_MARK}' ELSE {name} END"
+            )
+        case "date" | "timestamp":
+            # Only years 1 to 9999. DuckDB would read Postgres's "... BC" times as
+            # AD, and it stores infinity, which pandas and the charts can't use.
+            kind = column.cast.upper()
+            value = f"TRY_CAST({name} AS {kind})"
+            first, last = TIME_BOUNDS[column.cast]
+            return (
+                f"CASE WHEN {name} NOT LIKE '%BC' AND {value} BETWEEN {kind} '{first}' "
+                f"AND {kind} '{last}' THEN {value} END"
+            )
+        case "decimal":
+            require(column.precision > 0, f"measure the digits of {column.name} first")
+            return f"TRY_CAST({name} AS DECIMAL({column.precision}, {column.scale}))"
+        case "double":
+            number = f"regexp_full_match({name}, '{FLOAT_PATTERN}')"
+            return f"CASE WHEN {number} THEN TRY_CAST({name} AS DOUBLE) END"
+
+
+def report_expressions(column: StagedColumn) -> list[str]:
+    """Four aggregates over a staged column: lost, cut, digits and scale (see ColumnReport)."""
+    name = quote_identifier(column.name)
+    number = f"regexp_full_match({name}, '{NUMBER_PATTERN}')"
+    if column.cast == "decimal" and column.precision == 0:
+        lost = f"count({name}) - count(*) FILTER (WHERE {number})"
+    elif column.cast in {"keep", "text"}:
+        lost = "0"
+    else:
+        lost = f"count({name}) - count({cast_expression(column)})"
+    cut = (
+        f"count(*) FILTER (WHERE length({name}) > {MAX_CELL_CHARS})"
+        if column.cast == "text"
+        else "0"
+    )
+    if column.cast != "decimal":
+        return [lost, cut, "0", "0"]
+    digits = (
+        f"coalesce(max(length(split_part(ltrim({name}, '-'), '.', 1))) FILTER (WHERE {number}), 0)"
+    )
+    scale = f"coalesce(max(length(split_part({name}, '.', 2))) FILTER (WHERE {number}), 0)"
+    return [lost, cut, digits, scale]
 
 
 def unique_names(names: Sequence[str]) -> list[str]:
@@ -128,8 +271,13 @@ def unique_names(names: Sequence[str]) -> list[str]:
 
 
 def records(df: pd.DataFrame) -> list[list[object]]:
-    """Rows as JSON-safe lists: dates become ISO strings and NaN becomes None."""
-    payload = json.loads(df.to_json(orient="split", date_format="iso", index=False))
+    """Rows as JSON-safe lists: dates become ISO strings and NaN becomes None.
+
+    Numbers keep 15 significant digits, the most that pandas writes (its
+    default is 10, which would turn 12,345,678,901.23 into 12,345,678,900).
+    """
+    text = df.to_json(orient="split", date_format="iso", index=False, double_precision=15)
+    payload = json.loads(text)
     if not isinstance(payload, dict):
         raise TypeError("pandas returned unexpected JSON")
     rows = payload.get("data")
@@ -229,12 +377,12 @@ class DataStore:
         """
         df = parse_csv(content)
         table = to_table_name(filename)
-        existing = self.list_tables()
-        if table not in existing and len(existing) >= MAX_TABLES:
-            raise DatasetError(f"There are already {MAX_TABLES} datasets. Restart to clear them.")
         target = quote_identifier(table)
         create = f"CREATE OR REPLACE TABLE {target} AS SELECT * FROM _upload"  # noqa: S608 -- target passed quote_identifier()
         with self._lock:
+            existing = self._notes()
+            if table not in existing and len(existing) >= MAX_TABLES:
+                raise DatasetError(f"There are already {MAX_TABLES} datasets. Remove some first.")
             _ = self._con.register("_upload", df)
             try:
                 _ = self._con.execute(create)
@@ -245,14 +393,10 @@ class DataStore:
     def list_tables(self) -> list[str]:
         """Names of all datasets, in alphabetical order."""
         with self._lock:
-            rows = self._con.sql(
-                "SELECT table_name FROM information_schema.tables "
-                "WHERE table_schema = 'main' ORDER BY table_name"
-            ).fetchall()
-        return [str(row[0]) for row in rows]
+            return list(self._notes())
 
     def describe(self, table: str, sample_rows: int = 5) -> DatasetInfo:
-        """Schema, row count and a few sample rows.
+        """Schema, row count, a few sample rows and the note.
 
         This is exactly what the AI model sees before it writes SQL.
 
@@ -260,9 +404,10 @@ class DataStore:
             DatasetError: If there is no dataset with that name.
         """
         require(0 <= sample_rows <= MAX_SAMPLE_ROWS, f"sample_rows out of range: {sample_rows}")
-        if table not in self.list_tables():
-            raise DatasetError(f"Unknown dataset: {table}")
         with self._lock:
+            notes = self._notes()
+            if table not in notes:
+                raise DatasetError(f"Unknown dataset: {table}")
             relation = self._con.table(quote_identifier(table))
             columns = [
                 ColumnInfo(name=name, type=str(kind))
@@ -273,9 +418,158 @@ class DataStore:
         require(len(counts) == 1, "count(*) must return one row")
         row_count = counts[0][0]
         require(isinstance(row_count, int), "count(*) must return an integer")
-        return DatasetInfo(
+        info = DatasetInfo(
             name=table, row_count=int(row_count), columns=columns, sample=records(sample)
         )
+        if notes[table]:
+            info["note"] = notes[table]
+        return info
+
+    def _notes(self) -> dict[str, str]:
+        """Every dataset with its note ("" for none), by name. The lock must be held."""
+        rows = self._con.sql(
+            "SELECT table_name, comment FROM duckdb_tables() "
+            "WHERE database_name = current_database() AND schema_name = 'main' "
+            "ORDER BY table_name"
+        ).fetchall()
+        return {str(row[0]): str(row[1] or "") for row in rows}
+
+    def stage(self, key: str, columns: Sequence[StagedColumn]) -> None:
+        """Create an empty staged table, replacing any staged table with that key."""
+        require(0 < len(columns) <= MAX_COLUMNS, f"{len(columns)} columns")
+        ddl = ", ".join(f"{quote_identifier(c.name)} {c.stage_type}" for c in columns)
+        with self._lock:
+            _ = self._con.execute(f"CREATE SCHEMA IF NOT EXISTS {STAGING_SCHEMA}")
+            _ = self._con.execute(f"CREATE OR REPLACE TABLE {staged_name(key)} ({ddl})")
+
+    def append(self, key: str, df: pd.DataFrame) -> None:
+        """Add rows to a staged table. The DataFrame's columns are in the table's order."""
+        insert = f"INSERT INTO {staged_name(key)} SELECT * FROM _upload"  # noqa: S608 -- staged_name() quotes the key
+        with self._lock:
+            _ = self._con.register("_upload", df)
+            try:
+                _ = self._con.execute(insert)
+            except duckdb.Error as exc:  # such as DuckDB's memory limit
+                raise DatasetError(f"Could not store the rows: {exc}") from exc
+            finally:
+                _ = self._con.unregister("_upload")
+
+    def stage_report(self, key: str, columns: Sequence[StagedColumn]) -> list[ColumnReport]:
+        """What publishing would do to each column: values lost and cut, digits of decimals."""
+        require(0 < len(columns) <= MAX_COLUMNS, f"{len(columns)} columns")
+        aggregates = [expression for c in columns for expression in report_expressions(c)]
+        # count(*) makes it one row, even when every other expression is a constant 0.
+        query = f"SELECT count(*), {', '.join(aggregates)} FROM {staged_name(key)}"  # noqa: S608 -- built from quoted names and fixed SQL
+        with self._lock:
+            try:
+                found = self._con.execute(query).fetchall()
+            except duckdb.Error as exc:
+                raise DatasetError(f"Could not check the rows: {exc}") from exc
+        require(len(found) == 1, "an aggregate returns one row")
+        values = [int(str(value)) for value in found[0][1:]]
+        require(len(values) == 4 * len(columns), "four aggregates per column")
+        return [
+            ColumnReport(
+                lost=values[i], cut=values[i + 1], digits=values[i + 2], scale=values[i + 3]
+            )
+            for i in range(0, len(values), 4)
+        ]
+
+    def publish(self, tables: Sequence[StagedTable], marker: str) -> list[str]:
+        """Turn staged tables into datasets in one transaction: all of them, or none.
+
+        The new set replaces the old one: every other dataset whose note starts
+        with `marker` is dropped. A dataset with another note, such as an
+        uploaded CSV, is never replaced.
+
+        Returns:
+            The names of the datasets that were dropped.
+
+        Raises:
+            DatasetError: If a name belongs to a dataset whose note doesn't start
+                with `marker`, there would be too many datasets, or DuckDB
+                can't store the rows.
+        """
+        require(bool(tables) and bool(marker), "nothing to publish")
+        require(all(t.note.startswith(marker) for t in tables), "every note starts with the marker")
+        with self._lock:
+            notes = self._notes()
+            stale = self._check_publish(tables, marker, notes)
+            statements: list[str] = []
+            for table in tables:
+                select = ", ".join(
+                    f"{cast_expression(c)} AS {quote_identifier(c.name)}" for c in table.columns
+                )
+                target, source = quote_identifier(table.name), staged_name(table.key)
+                statements.append(
+                    f"CREATE OR REPLACE TABLE {target} AS SELECT {select} FROM {source}"  # noqa: S608 -- quoted names and fixed SQL
+                )
+                statements.append(f"COMMENT ON TABLE {target} IS {string_literal(table.note)}")
+            statements.extend(f"DROP TABLE {quote_identifier(name)}" for name in stale)
+            self._write(statements)
+        return stale
+
+    def _check_publish(
+        self, tables: Sequence[StagedTable], marker: str, notes: dict[str, str]
+    ) -> list[str]:
+        """The datasets that publish() drops. The lock must be held.
+
+        Raises:
+            DatasetError: If a name belongs to another dataset, or there would
+                be too many datasets.
+        """
+        names = {table.name for table in tables}
+        require(len(names) == len(tables), "every staged table has its own name")
+        taken = sorted(n for n in names if n in notes and not notes[n].startswith(marker))
+        if taken:
+            raise DatasetError(
+                f"These names belong to other datasets: {', '.join(taken)}. Nothing was replaced."
+            )
+        stale = [
+            name for name, note in notes.items() if note.startswith(marker) and name not in names
+        ]
+        if len(notes) - len(stale) + len(names - notes.keys()) > MAX_TABLES:
+            raise DatasetError(
+                f"That would make more than {MAX_TABLES} datasets. Remove some first."
+            )
+        return stale
+
+    def drop_marked(self, marker: str) -> list[str]:
+        """Drop every dataset whose note starts with `marker`, in one transaction.
+
+        Returns:
+            The names of the datasets that were dropped.
+        """
+        require(bool(marker), "a marker")
+        with self._lock:
+            names = [name for name, note in self._notes().items() if note.startswith(marker)]
+            if names:
+                self._write([f"DROP TABLE {quote_identifier(name)}" for name in names])
+        return names
+
+    def drop_staging(self) -> None:
+        """Drop every staged table."""
+        with self._lock:
+            _ = self._con.execute(f"DROP SCHEMA IF EXISTS {STAGING_SCHEMA} CASCADE")
+
+    def _write(self, statements: Sequence[str]) -> None:
+        """Run statements in one transaction: all of them, or none. The lock must be held.
+
+        Raises:
+            DatasetError: If DuckDB refuses one.
+        """
+        require(bool(statements), "nothing to write")
+        try:
+            _ = self._con.begin()
+            try:
+                for statement in statements:
+                    _ = self._con.execute(statement)
+            except BaseException:
+                _ = self._con.rollback()  # leave nothing half-written behind
+                raise
+            _ = self._con.commit()
+        except duckdb.Error as exc:
+            raise DatasetError(f"Could not store the datasets: {exc}") from exc
 
     def query_df(self, sql: str, max_rows: int) -> tuple[pd.DataFrame, bool]:
         """Run one read-only SELECT and return (rows, truncated).

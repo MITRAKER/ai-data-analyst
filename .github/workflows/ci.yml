@@ -118,8 +118,15 @@ jobs:
         uses: $/.github/actions/setup-backend
         with:
           python-version: ${{ matrix.python }}
+      # First a real Postgres server for tests/test_postgres_live.py. It only
+      # talks TLS, like a database in the cloud (see scripts/test-postgres.sh).
+      # REQUIRE_POSTGRES makes those tests fail, not skip, if it isn't there.
       - name: Run the tests (fails below 95% branch coverage)
-        run: make test
+        env:
+          REQUIRE_POSTGRES: "1"
+        run: |
+          eval "$(scripts/test-postgres.sh start)"
+          make test
       # The coverage table appears on the summary page of the run. It runs even
       # when the tests failed, but not when the run was cancelled.
       - name: Add the coverage table to the run summary

@@ -31,3 +31,10 @@ def no_real_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
     monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
     monkeypatch.delenv("AGENT_EFFORT", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def no_postgres_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests choose their own Postgres settings, whatever the developer's environment holds."""
+    for name in ("POSTGRES_URL", "POSTGRES_TABLES", "POSTGRES_SCHEMAS", "POSTGRES_OWNERS"):
+        monkeypatch.delenv(name, raising=False)
