@@ -1,8 +1,21 @@
 "use client";
 
-import { useEffect, useRef, useState, type RefObject } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type RefObject,
+  type SetStateAction,
+} from "react";
 
-import { getDataset, listDatasets, uploadDataset, type DatasetInfo } from "@/lib/api";
+import {
+  getDataset,
+  listDatasets,
+  SNAPSHOT_PREFIX,
+  uploadDataset,
+  type DatasetInfo,
+} from "@/lib/api";
 import { messageOf } from "@/lib/errors";
 
 export interface Datasets {
@@ -14,6 +27,11 @@ export interface Datasets {
   uploading: boolean;
   upload: (file: File) => void;
   select: (name: string) => void;
+  /**
+   * Load the names again, after an import or a removal of Postgres snapshots.
+   * An open snapshot closes: it may be gone, or hold other rows now.
+   */
+  refresh: () => void;
 }
 
 /**
@@ -49,6 +67,33 @@ async function refreshNames(
   }
 }
 
+/** Ask for the names of all datasets, and show why if that fails. */
+function loadNames(
+  lists: RefObject<number>,
+  setNames: (names: string[]) => void,
+  setError: (error: string) => void,
+): void {
+  refreshNames(lists, setNames).catch((reason: unknown) => {
+    setError(messageOf(reason));
+  });
+}
+
+/**
+ * Close the snapshot the user is looking at: an import or a removal may have
+ * replaced it or removed it. A click on a snapshot that is still on its way
+ * is forgotten too.
+ */
+function closeSnapshot(
+  opens: RefObject<number>,
+  clicked: RefObject<string>,
+  setSelected: Dispatch<SetStateAction<DatasetInfo | null>>,
+): void {
+  if (clicked.current.startsWith(SNAPSHOT_PREFIX)) {
+    newRequest(opens); // so that the answer to that click is ignored
+  }
+  setSelected((current) => (current?.name.startsWith(SNAPSHOT_PREFIX) ? null : current));
+}
+
 /**
  * The uploaded datasets, the one the user is looking at, and how to add one.
  *
@@ -72,9 +117,7 @@ export function useDatasets(): Datasets {
   const clicked = useRef(""); // the name of the dataset clicked last
 
   useEffect(() => {
-    refreshNames(lists, setNames).catch((reason: unknown) => {
-      setError(messageOf(reason));
-    });
+    loadNames(lists, setNames, setError);
   }, []);
 
   async function select(name: string): Promise<void> {
@@ -113,6 +156,11 @@ export function useDatasets(): Datasets {
     }
   }
 
+  function refresh(): void {
+    closeSnapshot(opens, clicked, setSelected);
+    loadNames(lists, setNames, setError);
+  }
+
   return {
     names,
     selected,
@@ -120,5 +168,6 @@ export function useDatasets(): Datasets {
     uploading,
     upload: (file) => void upload(file),
     select: (name) => void select(name),
+    refresh,
   };
 }
