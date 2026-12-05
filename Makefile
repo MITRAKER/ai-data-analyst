@@ -7,10 +7,12 @@ BACKEND := backend
 FRONTEND := frontend
 RUN := cd $(BACKEND) && uv run
 NPM := npm --prefix $(FRONTEND)
+# How many times `make evaluate` asks each question, 1 to 5: make evaluate TRIALS=3
+TRIALS ?= 1
 
 .DEFAULT_GOAL := help
 .PHONY: help setup format lint typecheck jpl test test-postgres security check run docker smoke clean \
-	web-setup web-check web-dev web-e2e up compose-smoke safety-harness
+	web-setup web-check web-dev web-e2e up compose-smoke safety-harness evaluate
 
 help: ## List the commands
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} {printf "  make %-14s %s\n", $$1, $$2}'
@@ -49,6 +51,9 @@ check: lint typecheck jpl test ## Every check that CI runs on the backend code
 
 safety-harness: ## Exercise enforced guardrails with adversarial replies; no API key or spend
 	$(RUN) python -m evals.safety_harness --output ../artifacts/safety-harness.json
+
+evaluate: ## Grade the agent's answers to the evaluation set (needs an API key; spends tokens)
+	$(RUN) python -m evals.answer_eval --trials $(TRIALS) --output ../artifacts/answer-eval.json
 
 run: ## Start the development server on http://localhost:8000
 	$(RUN) uvicorn app.main:app --reload

@@ -1,0 +1,81 @@
+# Grades the agent's answers to the evaluation set (backend/evals/), with the
+# real model. That needs the ANTHROPIC_API_KEY secret and spends tokens, and a
+# model is not right every time, so this never runs by itself on a push or a
+# pull request: someone with write access starts it from the Actions tab
+# ("Run workflow"). LEARNING.md (Lesson 5, part 3) explains the evaluation set.
+name: Evaluate
+
+on:
+  workflow_dispatch:
+    inputs:
+      trials:
+        description: How many times to ask each question
+        type: choice
+        options: ["1", "2", "3", "4", "5"]
+        default: "1"
+      min-accuracy:
+        description: Fail the run if the share of correct answers is lower (0 to 1)
+        type: string
+        default: "0"
+
+# Least privilege: the job may read the code and nothing else.
+permissions:
+  contents: read
+
+# One evaluation at a time, so that two runs don't share the API's rate limit
+# and make each other slower. A second run waits for the first one.
+concurrency:
+  group: evaluate
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # The exact versions in backend/uv.lock, and the Python that setup-python
+  # installed (as in ci.yml).
+  UV_LOCKED: "1"
+  UV_PYTHON_DOWNLOADS: never
+
+jobs:
+  evaluate:
+    name: Ask the questions and grade the answers
+    runs-on: ubuntu-latest
+    # A deployment environment of its own (GitHub creates it on the first run).
+    # Keep the API key in this environment's secrets (Settings, Environments,
+    # evaluation), and only this job can read it. A repository secret of the
+    # same name works too.
+    environment: evaluation
+    # Each question takes about as long as in the app, so 19 questions take a
+    # few minutes, and five trials of each take about half an hour.
+    timeout-minutes: 60
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Python, uv and the dependencies
+        uses: $/.github/actions/setup-backend
+      # The inputs reach the command as environment variables, never written
+      # into the script itself, so no value can inject a shell command. The
+      # summary appears on the run's page.
+      - name: Run the evaluation
+        working-directory: backend
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          TRIALS: ${{ inputs.trials }}
+          MIN_ACCURACY: ${{ inputs.min-accuracy }}
+        run: >-
+          uv run python -m evals.answer_eval
+          --trials "$TRIALS" --min-accuracy "$MIN_ACCURACY"
+          --output ../artifacts/answer-eval.json --summary "$GITHUB_STEP_SUMMARY"
+      # Every answer and the grader's reason for it, to read the ones it failed.
+      - name: Keep the report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: answer-eval
+          path: artifacts/answer-eval.json
+          if-no-files-found: ignore
+          retention-days: 30

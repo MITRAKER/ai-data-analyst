@@ -1369,4 +1369,213 @@ curl -X DELETE localhost:8000/postgres/snapshots
 
 ---
 
-*Next: Lesson 5, part 2. Importing from Postgres in the web UI.*
+## Part 3: An evaluation set: does the agent get the answers right?
+
+### What we built
+
+The tests check our code with scripted replies, and the safety harness checks
+the guardrails with replies that misbehave on purpose. Neither asks the real
+model a single question, so neither can tell you whether the agent gets the
+answers right. An *evaluation set* can: a fixed list of questions, each with a
+known right answer. You ask the agent every question, grade every answer, and
+get a score that you can compare before and after a change.
+
+| File | Job |
+|---|---|
+| `backend/evals/answer_cases.py` | The 19 questions. For each: the SQL that finds the right answer, and how to grade a reply |
+| `backend/evals/grading.py` | The graders: plain code that compares a reply with the answer key |
+| `backend/evals/answer_eval.py` | Asks every question through the app's own agent, grades the answers, counts the tokens, and writes a JSON report and a summary |
+| `backend/tests/test_answer_eval.py` | 95 tests with scripted replies: no API key, no cost |
+| `.github/workflows/evaluate.yml` | Runs the evaluation on GitHub when you press "Run workflow" |
+
+### The big idea: an answer key made of SQL
+
+Where do the right answers come from? You could type "total revenue:
+2,048,349.76" into a file. That works until someone changes the sample data:
+then the key is wrong, and nothing tells you. So each case carries a query that
+a person wrote and checked:
+
+```python
+AnswerCase(
+    "top_region",
+    "ranking",
+    "Which region had the highest total revenue?",
+    "label",
+    "SELECT region, SUM(revenue) AS revenue FROM sample_sales "
+    "GROUP BY region ORDER BY revenue DESC",
+)
+```
+
+Before it sends a single question, the evaluation runs every query on the same
+data. The first row is the answer (West); the other rows are the names that a
+wrong answer could give. Comparing results rather than SQL text is called
+*execution accuracy*: there are many right ways to write a query, but only one
+right result.
+
+The key checks itself, too. A query that returns two values where one is
+expected, a ranking that isn't sorted, or a tie at the top (if two regions had
+the same revenue, which one is "the highest"?) stops the run before it spends a
+token. A broken question is our bug, not the model's.
+
+The questions cover six skills: looking up a total, filtering (the West in
+March), ranking (the best month), change over time (the fall from Q3 to Q4),
+shares (the Partner channel's share of revenue), and questions the data can't
+answer: a profit margin without costs, a return on ad spend without ad spend,
+and on-time delivery without delivery dates.
+
+### Graders: plain code, not another model
+
+A grader turns a reply into "correct" or "wrong". You could ask another model
+to do it ("LLM as a judge"), but plain code is free, never changes its mind,
+and a test can show exactly what it accepts. Each case names its grader:
+
+- **number:** the reply must state the right value somewhere, within a
+  tolerance. The grader reads numbers with the grounding guard's own parser
+  (Lesson 2), so "$2.05 million", "2,048,349.76" and "34.4%" mean the same
+  here as there. The tolerance is a share of the right value: 0.5% for money,
+  so "$2.05 million" counts; 1.5% for shares, so "34%" counts for 34.4%; and
+  none for counts, so "1,999 orders" is wrong. A change can be *signless*:
+  "fell by 63%" counts for -63%.
+- **label:** the first candidate name in the reply must be the right one.
+  "**West** led, ahead of East" is correct. "East came close, but West was
+  highest" is graded wrong, though a person would call it right. Month names
+  match only with a capital letter, so "revenue may have peaked in August"
+  names August, not May.
+- **missing:** the reply must say what is missing, with one of the case's
+  words ("cost", "spend", "deliver"). It can't get away with an invented
+  number either: the grounding guard withholds an answer whose numbers no
+  query returned.
+
+Every grader has blind spots, so the report keeps every answer. Read the ones
+it failed, and decide whether the grader or the agent was wrong.
+
+### Four outcomes, not two
+
+| Outcome | Meaning | Where to look |
+|---|---|---|
+| correct | The answer matches the key | |
+| wrong | The agent answered, but not with the key's answer | Its SQL: did it answer a different question? |
+| blocked | A guardrail stopped the run or withheld the answer | The code in `detail`. `unsupported_numeric_claim` on a right answer means a guard that is too strict |
+| error | No answer, for another reason, such as a rate limit | The provider, the network |
+
+"wrong" is the interesting one. The grounding guard checks that every number in
+an answer came from a query, not that it came from the *right* query. A test
+shows the difference: a scripted model sums `unit_price` instead of `revenue`
+and reports 720,565.71 as the total revenue. The guard lets it through, because
+a query really returned that number. The evaluation fails it, because the key
+says 2,048,349.76. That is why the safety harness and the evaluation set are
+separate: one checks the rules, the other checks the answers.
+
+### Ask more than once
+
+A model doesn't give the same answer every time. `--trials 3` asks every
+question three times, and the report gives two numbers:
+
+- **accuracy:** the share of all trials that were correct;
+- **every trial correct:** the questions that were right in all three trials.
+  A user asks once, so a question that is right two times out of three is
+  wrong for one user in three.
+
+Small sets are noisy. With 19 questions, one question is more than 5 points of
+the score, so 84% and 79% may well be the same agent on a different day. The
+report gives a rough 95% range for the true rate, a *Wilson interval*: for 16
+correct answers out of 19, it is about 62% to 94%. It assumes that every trial
+is independent, and trials of the same question are not, so with several
+trials the true range is wider. Compare runs with care, and look at which
+questions changed, not only at the score.
+
+### Testing the test
+
+How do you know that the graders work? The tests run the whole evaluation with
+scripted replies:
+
+- an *oracle*, which runs each key's own query and states its answer, must
+  score 100%;
+- a wrong but grounded number, or the wrong region, must be graded wrong;
+- an invented number must end as "blocked", a provider error as "error", and a
+  crash in one question must fail that question, not the whole run.
+
+So a change that made a grader refuse a right answer, or accept a wrong one,
+fails a test. It is the idea of mutation testing from part 1, turned on our
+own graders.
+
+### What it costs
+
+A run asks the real model, so it needs your API key and spends tokens: about
+as many as asking the same 19 questions in the app. The report counts the
+model calls and the tokens (input tokens include those read from the prompt
+cache), and the time each question took. `Meter` in `answer_eval.py` does the
+counting: it wraps the model client, passes every request on unchanged, and
+adds up `reply.usage`. It passes on `create_message_bounded` too, so that the
+provider keeps its own time and token limits.
+
+That is also why the evaluation never runs by itself in CI: it costs money, it
+needs a secret, and a model that is right most of the time would make CI fail
+at random. Run it when you change something that can change the answers: the
+system prompt, a tool, a guardrail or the model.
+
+One more lesson in there: the Power of Ten checker reads `Meter` as recursion,
+because its `create_message` calls the wrapped client's `create_message`, and
+both stand for the same `LLMClient` protocol. The checker can't tell them apart
+("What the checker cannot see" in `docs/CODING_STANDARD.md`). So `evals/` is
+checked like the tests: by Ruff and both type checkers, with its coverage
+counted, but not by the Power of Ten checker.
+
+### Try it
+
+You need your API key in `.env` (Lesson 2).
+
+```bash
+make evaluate                 # every question once; the report is in artifacts/answer-eval.json
+make evaluate TRIALS=3        # every question three times
+cd backend
+uv run python -m evals.answer_eval --case best_month --case profit_margin
+```
+
+On GitHub: add `ANTHROPIC_API_KEY` as a secret (Settings, then Environments,
+then `evaluation` after the first run, or Settings, then Secrets and variables,
+then Actions), and press Actions, then Evaluate, then Run workflow. The summary
+appears on the run's page, and the JSON report is attached to the run.
+
+In the report, `answer` holds the agent's words and `detail` the grader's
+reason. Start with the answers that weren't correct.
+
+### Exercises
+
+1. **Add a question.** Add a case for "Which channel sold the most units?"
+   with a label query, then run `uv run pytest tests/test_answer_eval.py`.
+   Which test tells you to add its expected answer, and where?
+2. **Measure a prompt change.** Run `make evaluate TRIALS=3` and keep the
+   report. Remove the "Check your numbers" line from `SYSTEM_PROMPT`, run it
+   again, and put the line back. Did the score change by more than the noise?
+   Did the same questions fail?
+3. **Find a grader's blind spot.** Write a reply that a person would call right
+   but the label grader calls wrong, and one the other way round. Add both as
+   tests in `test_answer_eval.py`.
+4. **A question with no data.** Add "What was the revenue in 2024?" (the data
+   covers 2025 only) as a missing-input case, and ask it a few times. Does a
+   correct "there is no 2024 data" get through the grounding guard? Why might
+   it not? (Look at how the guard treats the number 2024.)
+5. **Another model.** Set `LLM_PROVIDER=gemini` in `.env` and compare the two
+   reports, question by question.
+
+### Words to know
+
+- **Evaluation set ("eval"):** fixed questions with known answers, to measure
+  how well a model or an agent does.
+- **Answer key / ground truth:** the right answer to each question.
+- **Execution accuracy:** grading a data question by comparing results, not
+  the text of the SQL.
+- **Grader:** the code (or the model) that decides if an answer is right.
+- **Tolerance:** how far a number may be from the key and still count.
+- **Trial:** one run of one question. Several trials show how consistent the
+  agent is.
+- **Confidence interval:** a range that likely holds the true value. The
+  Wilson interval is one for a share of successes.
+- **Regression:** something that worked before a change and fails after it.
+- **Oracle:** a stand-in that always gives the right answer, used to test the
+  test.
+
+---
+
+*Next: Lesson 5, part 4. A demo.*
