@@ -1096,7 +1096,7 @@ Postgres database, and the agent analyzes them like any other dataset.
 | `backend/app/datastore.py` | A staging area for the rows, and publishing the snapshots all at once |
 | `backend/app/main.py`, `backend/app/cli.py` | `GET /postgres`, `POST /postgres/import`, `DELETE /postgres/snapshots`, and `--postgres` for the CLI |
 | `backend/tests/postgres_fakes.py`, `tests/test_postgres.py` | A fake database, and about 90 tests with it |
-| `backend/tests/test_postgres_live.py`, `scripts/test-postgres.sh` | 50 tests against a real Postgres server that only talks TLS |
+| `backend/tests/test_postgres_live.py`, `scripts/test-postgres.sh` | 51 tests against a real Postgres server that only talks TLS |
 
 ### The big idea: copy the data, don't hand over the database
 
@@ -1414,7 +1414,7 @@ The test for "owns the table" passed because another check refused the table
 first. The tests for `CREATEROLE`, `BYPASSRLS` and `REPLICATION` only ever saw
 a superuser, which hides every other power. Now each power has its own role
 in the tests, and each check has a test that fails without it: we broke the
-import in 18 ways, and every one of them failed a test.
+import in 19 ways, and every one of them failed a test.
 
 The thread through this round: when the paths to a problem are many, stop
 guarding paths, and check the one thing that every path needs. A role that

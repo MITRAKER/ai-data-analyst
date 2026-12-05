@@ -476,6 +476,19 @@ def test_a_role_that_owns_anything_is_refused(
         _ = importer(server.reader_url, "live.counter").run(DataStore())
 
 
+def test_the_owner_of_the_database_owns_it_too(server: Server) -> None:
+    # Before Postgres 14, no pg_database_owner role gives the owner away: the
+    # owner check must name the database itself.
+    name = fetch(server.admin_url, "SELECT current_database()::text")[0][0]
+    with temporarily(server.admin_url, GIVE_DATABASE, TAKE_DATABASE_BACK):
+        database = PsycopgConnector().connect(PostgresSettings(url=server.reader_url))
+        try:
+            owned = database.rows(pg.OWNED_SQL, (pg.MAX_NAMED + 1,), pg.MAX_NAMED + 1)
+        finally:
+            database.close()
+    assert owned == [(f"database {name}",)]
+
+
 @pytest.mark.parametrize(
     ("grant", "revoke", "where"),
     [
