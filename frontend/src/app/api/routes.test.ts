@@ -6,8 +6,11 @@ import { POST as ask } from "@/app/api/ask/route";
 import { GET as dataset } from "@/app/api/datasets/[name]/route";
 import { GET as datasets, POST as upload } from "@/app/api/datasets/route";
 import { GET as health } from "@/app/api/health/route";
+import { POST as runImport } from "@/app/api/postgres/import/route";
+import { GET as postgres } from "@/app/api/postgres/route";
+import { DELETE as removeAll } from "@/app/api/postgres/snapshots/route";
 import { MAX_UPLOAD_BYTES } from "@/lib/api";
-import { json, sse, sseResponse, streamOf } from "@/test/fakes";
+import { json, NO_POSTGRES, sse, sseResponse, streamOf } from "@/test/fakes";
 
 function fakeFetch(response: Response) {
   const fetch = vi.fn((_url: URL, _init?: RequestInit) => Promise.resolve(response));
@@ -29,6 +32,14 @@ const SAME_ORIGIN = {
 
 function get(path: string) {
   return new Request(`http://localhost:3000${path}`, { headers: { host: "localhost:3000" } });
+}
+
+/** A request without a body, such as an import, from the app's own page. */
+function send(method: string, path: string, headers: Record<string, string> = {}) {
+  return new Request(`http://localhost:3000${path}`, {
+    method,
+    headers: { ...SAME_ORIGIN, ...headers },
+  });
 }
 
 function post(path: string, body: string, headers: Record<string, string> = {}) {
@@ -107,6 +118,35 @@ describe("POST /api/datasets", () => {
   });
 });
 
+describe("Postgres routes", () => {
+  it("forward the settings, an import and a removal to the API", async () => {
+    const status = fakeFetch(json(NO_POSTGRES));
+    expect(await (await postgres(get("/api/postgres"))).json()).toEqual(NO_POSTGRES);
+    expect(called(status).path).toBe("/postgres");
+
+    const imports = fakeFetch(json({ taken_at: "2026-12-05T08:30:00", tables: [], removed: [] }));
+    expect((await runImport(send("POST", "/api/postgres/import"))).status).toBe(200);
+    // No body: the API reads which tables to import from its own settings.
+    expect(called(imports)).toMatchObject({ path: "/postgres/import", init: { method: "POST" } });
+    expect(called(imports).init?.body).toBeUndefined();
+
+    const removals = fakeFetch(json({ removed: ["pg_orders"] }));
+    const removed = await removeAll(send("DELETE", "/api/postgres/snapshots"));
+    expect(await removed.json()).toEqual({ removed: ["pg_orders"] });
+    expect(called(removals)).toMatchObject({
+      path: "/postgres/snapshots",
+      init: { method: "DELETE" },
+    });
+  });
+
+  it("pass the API's refusal on", async () => {
+    fakeFetch(json({ detail: "An import is running already." }, 409));
+    const response = await runImport(send("POST", "/api/postgres/import"));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ detail: "An import is running already." });
+  });
+});
+
 describe("requests from other websites, or for other host names", () => {
   it("are refused before anything is forwarded", async () => {
     const fetch = fakeFetch(json({}));
@@ -121,8 +161,11 @@ describe("requests from other websites, or for other host names", () => {
       // Another app on this computer is the same site, but not the same origin.
       await ask(post("/api/ask", "{}", { origin: "http://localhost:5173" })),
       await ask(post("/api/ask", "{}", { "sec-fetch-site": "same-site" })),
+      // Another site's page starts an import, or removes the snapshots.
+      await runImport(send("POST", "/api/postgres/import", crossSite)),
+      await removeAll(send("DELETE", "/api/postgres/snapshots", crossSite)),
     ];
-    expect(refused.map((response) => response.status)).toEqual([403, 403, 403, 403, 403]);
+    expect(refused.map((response) => response.status)).toEqual([403, 403, 403, 403, 403, 403, 403]);
     expect(await refused[0]?.json()).toEqual({
       detail: "Requests from other websites are not allowed.",
     });
@@ -136,8 +179,10 @@ describe("requests from other websites, or for other host names", () => {
     const writes = [
       await ask(post("/api/ask", "{}", elsewhere)),
       await upload(post("/api/datasets", "--x\r\n...", { ...form, ...elsewhere })),
+      await runImport(send("POST", "/api/postgres/import", elsewhere)),
+      await removeAll(send("DELETE", "/api/postgres/snapshots", elsewhere)),
     ];
-    expect(writes.map((response) => response.status)).toEqual([421, 421]);
+    expect(writes.map((response) => response.status)).toEqual([421, 421, 421, 421]);
     // Every route that reads checks the host name too.
     function rebound(path: string) {
       return new Request(`http://evil.example${path}`, { headers: { host: "evil.example" } });
@@ -146,8 +191,9 @@ describe("requests from other websites, or for other host names", () => {
       await datasets(rebound("/api/datasets")),
       await dataset(rebound("/api/datasets/sales"), { params: Promise.resolve({ name: "sales" }) }),
       await agentStatus(rebound("/api/agent/status")),
+      await postgres(rebound("/api/postgres")),
     ];
-    expect(reads.map((response) => response.status)).toEqual([421, 421, 421]);
+    expect(reads.map((response) => response.status)).toEqual([421, 421, 421, 421]);
     expect(fetch).not.toHaveBeenCalled();
   });
 

@@ -2,15 +2,21 @@
 
 import type { ChangeEvent } from "react";
 
+import { PostgresSection } from "@/components/PostgresSection";
 import { ResultTable } from "@/components/ResultTable";
 import type { Datasets } from "@/hooks/useDatasets";
-import type { DatasetInfo } from "@/lib/api";
+import type { Postgres } from "@/hooks/usePostgres";
+import { SNAPSHOT_PREFIX, type DatasetInfo } from "@/lib/api";
 
 import styles from "./DatasetPanel.module.css";
 
-/** The uploaded datasets, an upload button, and details of the chosen dataset. */
-export function DatasetPanel({ datasets }: { datasets: Datasets }) {
-  const { selected, error, uploading, upload } = datasets;
+/**
+ * The datasets, an upload button, importing from Postgres, and details of the
+ * chosen dataset.
+ */
+export function DatasetPanel({ datasets, postgres }: { datasets: Datasets; postgres: Postgres }) {
+  const { names, selected, error, uploading, upload } = datasets;
+  const hasSnapshots = names?.some((name) => name.startsWith(SNAPSHOT_PREFIX)) ?? false;
 
   function onFile(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -35,6 +41,7 @@ export function DatasetPanel({ datasets }: { datasets: Datasets }) {
           />
         </label>
       </div>
+      <PostgresSection postgres={postgres} hasSnapshots={hasSnapshots} />
       {error !== "" && (
         <p className={styles.error} role="alert">
           {error}
@@ -69,6 +76,13 @@ function NameList({ datasets }: { datasets: Datasets }) {
             }}
           >
             {name}
+            {/* The space keeps the words apart when a screen reader reads the button. */}
+            {name.startsWith(SNAPSHOT_PREFIX) && (
+              <>
+                {" "}
+                <span className={styles.badge}>Postgres</span>
+              </>
+            )}
           </button>
         </li>
       ))}
@@ -83,6 +97,7 @@ function DatasetDetails({ info }: { info: DatasetInfo }) {
       <p className={styles.muted}>
         {info.rowCount.toLocaleString("en-US")} rows, {info.columns.length} columns
       </p>
+      {info.note !== "" && <p className={styles.note}>{info.note}</p>}
       <ul className={styles.columns}>
         {info.columns.map((column) => (
           <li key={column.name}>

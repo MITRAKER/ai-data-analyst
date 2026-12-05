@@ -6,13 +6,11 @@ import { describe, expect, it, vi } from "vitest";
 
 import { AnalystApp } from "@/components/AnalystApp";
 import { SUGGESTIONS } from "@/components/ConversationView";
-import { json, openStream, RUN, sse, sseResponse } from "@/test/fakes";
+import { json, later, openStream, RUN, serve, sse, sseResponse, type Handler } from "@/test/fakes";
 
 vi.mock("plotly.js-cartesian-dist-min", () => ({
   default: { react: vi.fn(() => Promise.resolve()), purge: vi.fn() },
 }));
-
-type Handler = (init?: RequestInit) => Response | Promise<Response>;
 
 const READY = { ready: true, detail: "" };
 const INFO = {
@@ -24,20 +22,6 @@ const INFO = {
   ],
   sample: [["West", "2025-01-01T00:00:00.000"]],
 };
-
-/** A fake server: "METHOD /path" -> response. */
-function serve(routes: Record<string, Handler>) {
-  const fetch = vi.fn(async (url: string, init?: RequestInit) => {
-    const key = `${init?.method ?? "GET"} ${url}`;
-    const handler = routes[key];
-    if (handler === undefined) {
-      throw new Error(`unexpected request: ${key}`);
-    }
-    return handler(init);
-  });
-  vi.stubGlobal("fetch", fetch);
-  return fetch;
-}
 
 function withData(extra: Record<string, Handler> = {}) {
   return serve({
@@ -71,27 +55,6 @@ async function settle() {
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
   });
-}
-
-/** A response that the test sends later, by calling `answer`. */
-function later() {
-  const answers: ((response: Response) => void)[] = [];
-  return {
-    respond: () =>
-      new Promise<Response>((resolve) => {
-        answers.push(resolve);
-      }),
-    /** The requests made so far. */
-    count: () => answers.length,
-    /** Answer request number `index` (0 is the first). */
-    answer: async (index: number, response: Response) => {
-      await act(async () => {
-        answers[index]?.(response);
-        // Let the app read the answer and update the page.
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      });
-    },
-  };
 }
 
 async function ask(question: string) {
