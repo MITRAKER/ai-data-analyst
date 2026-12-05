@@ -1369,4 +1369,156 @@ curl -X DELETE localhost:8000/postgres/snapshots
 
 ---
 
-*Next: Lesson 5, part 2. Importing from Postgres in the web UI.*
+## Part 2: Importing from Postgres in the web UI
+
+### What we built
+
+The dataset panel has a **Postgres** section now. It shows how the connection
+is protected, which tables are imported, and when the last import ran. Its
+**Import** button imports the tables (it says **Refresh** once there are
+snapshots), and **Remove snapshots** removes them. In the list, each snapshot
+carries a small "Postgres" badge, and its details show its note: which table,
+when, and what changed on the way.
+
+| File | Job |
+|---|---|
+| `frontend/src/lib/api.ts` | Three new calls: `getPostgresStatus`, `importPostgres` and `removeSnapshots`, and the checks of their answers |
+| `frontend/src/app/api/postgres/` | Three routes that pass the calls on to the API |
+| `frontend/src/hooks/usePostgres.ts` | The section's state: the settings, what runs now, and what the last action did |
+| `frontend/src/components/PostgresSection.tsx` | The section itself |
+| `frontend/src/hooks/useDatasets.ts` | `refresh()`: load the list again after an import or a removal |
+
+### The page never names a table
+
+The import request has no body at all. Which database, and which tables, come
+only from the API's own settings: `POSTGRES_URL` and `POSTGRES_TABLES`. If the
+page could send a table name or a URL, anyone who can use the page (or trick
+your browser into sending a request) could choose what to read. With no body,
+there is nothing to choose. The page shows the settings, but never the URL:
+`GET /postgres` sends the TLS mode and the table names, never the host, the
+user or the password.
+
+### Three new routes, the same guards
+
+Each new route uses the checks from Lesson 4: `checkRead` for `GET` (the host
+name, against DNS rebinding), and `checkWrite` for `POST` and `DELETE` (the
+host name and the origin, against requests from other websites). A route test
+sends each one as another website would, and expects 403 or 421.
+
+The **HTTP method** says what a request does. `GET` only reads, so a browser
+may send it again, or early (a prefetch). `POST` does something, such as an
+import. `DELETE` removes something. That is why reading the settings is a
+`GET`, and why the API's `BrowserCheck` refuses every method but `GET` and
+`HEAD` from another website.
+
+### One thing at a time
+
+`usePostgres` keeps `busy`: `"importing"`, `"removing"` or `null`. While one
+runs, both buttons are disabled. The API refuses a second import too (409), so
+two browser tabs can't run two imports at once.
+
+### A sentence that a screen reader reads
+
+The line under the buttons says what is going on: "Importing… This can take a
+few minutes.", then "Imported 2 tables." It is a **live region**
+(`aria-live="polite"`): a screen reader reads each new sentence in it, as soon
+as the user pauses. The element has to be on the page *before* its sentence
+arrives, because a live region that appears together with its text is often
+not read at all. So it is always there, empty while there is nothing to say,
+and its style makes it take no room then. An error after a click is an
+**alert** (`role="alert"`), which a screen reader reads at once.
+
+One error is not an alert: when the settings can't be loaded. The whole
+server is most likely down then, and the rest of the page says so already. One
+alert is enough.
+
+### After an import: the newest answer wins, again
+
+Lesson 4 numbered the requests, so that a slow answer to an old click can't
+replace the answer to a newer one. An import adds a new case: you open
+`pg_orders`, then import. The details on the screen show the old rows. So
+after an import or a removal, `refresh()` in `useDatasets.ts`:
+
+1. closes an open snapshot (an open CSV file stays open: an import never
+   changes it);
+2. forgets a click on a snapshot whose answer hasn't arrived yet: it takes a
+   new number, so that answer is ignored when it comes;
+3. loads the list of names again.
+
+### Words on the screen that say what they mean
+
+- **TLS.** "TLS, certificate checked" is safe on any network. "TLS, but the
+  certificate isn't checked" and "No TLS: the connection isn't encrypted" get
+  a warning box: the first one lets anyone on the way pretend to be your
+  database, the second one lets them read everything too.
+- **The last import.** The API remembers its imports only while it runs, but
+  the snapshots stay in DuckDB's file. So when there is none, the page says
+  "No import since the server started", and not "Not imported yet". A
+  screenshot caught this: after a restart, the page said "Not imported yet"
+  right above a Refresh button.
+- **The badge.** A screen reader reads a button's text as its name: here,
+  "pg_orders Postgres". Without the space before the badge, it would read
+  "pg_ordersPostgres", so the code adds one.
+
+### Testing it
+
+- **The calls** (`api.test.ts`): each call sends the right method to the
+  right address, and every answer in the wrong shape is refused.
+- **The routes** (`routes.test.ts`): each one passes its call on, and refuses
+  other websites and other host names.
+- **The section** (`PostgresSection.test.tsx`): the whole app, with a fake
+  server (`serve()` in `src/test/fakes.ts`). `later()` holds an answer back
+  until the test sends it, so the test can see "Importing…" first, or answer
+  an old click after an import.
+- **Breaking the code on purpose**, as in part 1: without the line that closes
+  an open snapshot, two tests fail; without the call that loads the list
+  again, five fail.
+- **The browser tests** (`e2e/postgres.spec.ts`): the fake API imports one
+  table, `pg_orders`, and axe checks the warning box in light and dark mode.
+  All browser tests share one fake API, and run at the same time on a desktop
+  and a phone screen. So the test accepts either label, Import or Refresh:
+  another test may have imported already. For the same reason no browser test
+  removes the snapshots: it could take the snapshot away from another test
+  while that one looks at it. The section's tests cover removal instead.
+
+### Try it
+
+With your own database, set `POSTGRES_URL` (and `POSTGRES_TABLES`) in `.env`,
+start the app with `make up`, open http://localhost:3000, and click
+**Import**. Then click a snapshot to read its note, and ask a question about
+it.
+
+Without a database, the browser tests show the whole flow:
+
+```bash
+cd frontend && npm run build && npm run test:e2e -- e2e/postgres.spec.ts --headed
+```
+
+### Exercises
+
+1. **Ask for less safety.** Add `?sslmode=require` to `POSTGRES_URL` and
+   reload the page. What does the section say, and why is it in a warning box?
+2. **Send a table name anyway.** Open the browser's developer tools and run
+   `fetch("/api/postgres/import", {method: "POST", body: '{"tables": ["secrets"]}'})`
+   in the console. Which tables did the API import? Read
+   `frontend/src/app/api/postgres/import/route.ts`: where did the body go?
+3. **Break the refresh.** In `useDatasets.ts`, remove the line
+   `closeSnapshot(opens, clicked, setSelected);` and run `npm test`. Which
+   tests fail, and what would a user see?
+4. **Listen to it.** Turn on a screen reader (VoiceOver on macOS: Cmd+F5;
+   Narrator on Windows: Ctrl+Win+Enter), click Import, and listen. Then change
+   `aria-live="polite"` to `aria-live="off"`, and listen again.
+
+### Words to know
+
+- **HTTP method:** what a request does: `GET` reads, `POST` does something,
+  `DELETE` removes something.
+- **Live region:** a part of the page that a screen reader reads again when it
+  changes.
+- **Alert:** a live region that a screen reader reads at once, interrupting.
+- **Accessible name:** what a screen reader calls an element. For a button,
+  its text.
+
+---
+
+*Next: Lesson 5, part 3. An evaluation set: does the agent get the answers right?*

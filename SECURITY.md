@@ -142,21 +142,25 @@ web UI treats every answer from the network as untrusted, too, and it keeps
 other websites out:
 
 7. **One way in.** The browser talks only to the web UI's own server. That
-   server passes on only the five calls the page needs: list, upload and
-   describe datasets, check whether the agent is ready, and ask a question.
-   `POST /query`, which runs any SQL it gets, is not one of them. In Docker
-   Compose, the API publishes no port, so only the web UI's server can reach
-   it, and the API needs no CORS settings.
+   server passes on only the eight calls the page needs: list, upload and
+   describe datasets, check whether the agent is ready, ask a question, and,
+   for Postgres, read the settings, import the tables and remove the
+   snapshots. `POST /query`, which runs any SQL it gets, is not one of them.
+   The import passes on no body: which database and which tables come only
+   from the API's own settings, never from the page. In Docker Compose, the
+   API publishes no port, so only the web UI's server can reach it, and the
+   API needs no CORS settings.
 8. **Only for the app's own page.** Every website you visit runs code in the
    same browser as the app. The web UI's server (`frontend/src/lib/guard.ts`)
    refuses the two tricks such a site could use:
    - A *cross-site request*: the other site's page makes your browser send an
-     upload or a question to the app. It can't read the answer, but it could
-     replace a dataset with fake numbers, or spend your API credits. The
-     browser names the sender in the `Sec-Fetch-Site` and `Origin` headers, so
-     the server refuses an upload or a question from any other origin (403). A
-     question must also be sent as JSON (415 otherwise): a page from another
-     site may send JSON only with the server's permission, which it never gets.
+     upload, a question, an import or a removal to the app. It can't read the
+     answer, but it could replace a dataset with fake numbers, spend your API
+     credits, or keep your database busy with imports. The browser names the
+     sender in the `Sec-Fetch-Site` and `Origin` headers, so the server
+     refuses any of these from another origin (403). A question must also be
+     sent as JSON (415 otherwise): a page from another site may send JSON only
+     with the server's permission, which it never gets.
    - *DNS rebinding*: the other site points its own host name at `127.0.0.1`,
      so the browser treats the app as part of that site, and its page could
      read your data. Each request still carries that name in its `Host`
@@ -171,13 +175,13 @@ other websites out:
      because the server compares it with the `Origin` header.
 
    The API refuses both tricks too (`BrowserCheck` in `backend/app/main.py`),
-   wherever it runs. That matters with `make run`, where your browser can
-   reach it: a POST from another website's page gets 403, and any host name
-   but `localhost`, `127.0.0.1` and `[::1]` gets 421, on every route but
-   `/health`, which only says that the server is up. `ALLOWED_HOSTS` adds
-   names to both servers. In Docker Compose, `compose.yaml` adds `api`, the
-   name the web UI's server calls the API by; the API's Docker image reads no
-   `.env` file, so pass any other name with `docker run -e ALLOWED_HOSTS=...`.
+   wherever it runs. That matters with `make run`, where your browser can reach
+   it: a POST or a DELETE from another website's page gets 403, and any host
+   name but `localhost`, `127.0.0.1` and `[::1]` gets 421, on every route but
+   `/health`, which only says that the server is up. `ALLOWED_HOSTS` adds names
+   to both servers. In Docker Compose, `compose.yaml` adds `api`, the name the
+   web UI's server calls the API by; the API's Docker image reads no `.env`
+   file, so pass any other name with `docker run -e ALLOWED_HOSTS=...`.
 9. **Checked before use.** The page checks the shape of every response and every
    streamed event at run time before it uses them. Uploads and questions that
    are too large are refused by the web UI's server, from their
@@ -291,8 +295,9 @@ Firecracker (a lightweight virtual machine), with no network access.
 Also keep in mind:
 
 - **No login.** Neither the web UI nor the API has authentication or rate
-  limits. Anyone who can reach them can upload data, read every dataset and ask
-  the agent questions, which spends your API credits. Layer 8 keeps other
+  limits. Anyone who can reach them can upload data, import your Postgres
+  tables, read every dataset and ask the agent questions, which spends your
+  API credits. Layer 8 keeps other
   websites from doing this through your browser, but not a program that can
   reach the server itself. Run them on your own computer, or put authentication
   in front of them before other people can reach them. Docker Compose publishes
