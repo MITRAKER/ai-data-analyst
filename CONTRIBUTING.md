@@ -332,9 +332,11 @@ file is the source of truth; this list is only a summary.
   the existing fixtures do, so that no test can affect another.
 - **Measure the answers when you change the agent.** The tests check our code,
   not the model's answers. When you change the system prompt, a tool, a
-  guardrail or the model, run `make evaluate` before and after the change and
-  compare the reports. It asks the real model, so it needs an API key and
-  spends tokens. See [backend/evals/README.md](backend/evals/README.md).
+  guardrail or the model, run the evaluation before and after the change, each
+  into its own file (`make evaluate EVAL_OUTPUT=../artifacts/before.json`, then
+  `EVAL_OUTPUT=../artifacts/after.json`), and compare the reports. It asks the
+  real model, so it needs an API key and spends tokens. See
+  [backend/evals/README.md](backend/evals/README.md).
 
 While you work, run one test file, or only the tests whose names contain a word:
 

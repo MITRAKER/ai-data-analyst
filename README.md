@@ -234,19 +234,21 @@ The checks above test our code, with scripted model replies. The evaluation set
 tests the answers of the real model: 19 questions about the sample data, from
 totals to rankings, changes and shares, plus three that the data can't answer.
 Each has an answer key that a SQL query computes, and plain code grades each
-reply: the right number within a tolerance, the right name first, or a clear
-"this data can't tell". It needs your API key and spends tokens, so it runs
-only when you ask:
+reply: the right number (exact, correctly rounded, or within 0.1%), the right
+name first, or a reply that names the missing input and says it is missing. It
+needs your API key and spends tokens, so it runs only when you ask:
 
 ```bash
 make evaluate              # every question once; make evaluate TRIALS=3 asks three times
 ```
 
 It prints the score with a rough 95% range, each question that failed and why,
-and the tokens it used. The full report, with every answer, is in
+and the tokens it used. The full report, with every answer, the text of any
+answer a guardrail withheld, and the SQL of each step, is in
 `artifacts/answer-eval.json`. On GitHub, the Evaluate workflow runs it when you
 press "Run workflow" in the Actions tab; it needs the `ANTHROPIC_API_KEY`
-secret. See [backend/evals/README.md](backend/evals/README.md).
+secret, best kept in a protected environment. See
+[backend/evals/README.md](backend/evals/README.md).
 
 ## Tech stack
 

@@ -9,6 +9,9 @@ RUN := cd $(BACKEND) && uv run
 NPM := npm --prefix $(FRONTEND)
 # How many times `make evaluate` asks each question, 1 to 5: make evaluate TRIALS=3
 TRIALS ?= 1
+# Where `make evaluate` saves its report, from backend/. Give a second run its own
+# file to compare the two: make evaluate EVAL_OUTPUT=../artifacts/before.json
+EVAL_OUTPUT ?= ../artifacts/answer-eval.json
 
 .DEFAULT_GOAL := help
 .PHONY: help setup format lint typecheck jpl test test-postgres security check run docker smoke clean \
@@ -53,7 +56,7 @@ safety-harness: ## Exercise enforced guardrails with adversarial replies; no API
 	$(RUN) python -m evals.safety_harness --output ../artifacts/safety-harness.json
 
 evaluate: ## Grade the agent's answers to the evaluation set (needs an API key; spends tokens)
-	$(RUN) python -m evals.answer_eval --trials $(TRIALS) --output ../artifacts/answer-eval.json
+	$(RUN) python -m evals.answer_eval --trials $(TRIALS) --output $(EVAL_OUTPUT)
 
 run: ## Start the development server on http://localhost:8000
 	$(RUN) uvicorn app.main:app --reload

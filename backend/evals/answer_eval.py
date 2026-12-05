@@ -17,18 +17,20 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
 import time
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from fractions import Fraction
 from itertools import islice
 from pathlib import Path
 from typing import Final, TextIO, TypedDict
 
-from anthropic.types.beta import BetaMessage, BetaMessageParam, BetaToolParam
+from anthropic.types.beta import BetaMessage, BetaMessageParam, BetaTextBlock, BetaToolParam
 
 from app.agent.contracts import AgentConfigError, BoundedLLMClient, LLMClient
-from app.agent.events import AgentEvent, FinalEvent
+from app.agent.events import AgentEvent, FinalEvent, ToolCallEvent
 from app.agent.llm import llm_client_from_env
 from app.agent.orchestrator import DataAnalystAgent
 from app.config import REPO_ROOT, load_dotenv
@@ -48,21 +50,40 @@ from evals.grading import OUTCOMES, AnswerKey, Grade, Outcome, answer_key, grade
 MAX_TRIALS: Final = 5
 MAX_EVENTS: Final = 1_000
 MAX_REPORTED_ANSWER_CHARS: Final = 2_000
+MAX_REPORTED_QUERIES: Final = 20
+MAX_REPORTED_SQL_CHARS: Final = 2_000
 Z_95: Final = 1.96
 LIMITATION: Final = (
     "Grades final answers to a fixed set of questions about one small dataset, with "
-    "deterministic rules: a number counts if the answer states it anywhere, a name if the "
-    "answer names it before the other candidates. It does not grade explanations, charts "
-    "or the quality of the analysis, and a few questions give a rough estimate only."
+    "deterministic rules that read words, not meaning: a number counts if the answer states "
+    "it anywhere (exactly, correctly rounded, or within the case's tolerance), a name if the "
+    "answer names it before the other candidates, and a missing-input reply if one sentence "
+    "names the missing input and says that it is missing. It does not grade explanations, "
+    "charts or the quality of the analysis. The 95% range assumes independent trials, which "
+    "trials of the same question are not."
 )
 
 
+class QueryStep(TypedDict):
+    """One tool call of a run: the tool, its SQL, and whether it failed."""
+
+    tool: str
+    sql: str
+    failed: bool
+
+
 class TrialResult(TypedDict):
-    """One question asked once: the grade, and what the run cost."""
+    """One question asked once: the grade, what the agent did, and what the run cost.
+
+    `answer` is what the app showed. `withheld` is, for a blocked trial, the
+    text of the model's last reply, which a guardrail kept from the user.
+    """
 
     outcome: Outcome
     detail: str
     answer: str
+    withheld: str
+    queries: list[QueryStep]
     tool_calls: int
     tool_errors: int
     model_calls: int
@@ -127,13 +148,15 @@ class Meter:
 
     It forwards `create_message_bounded` too, so that a provider keeps its own
     time and output-token limits (see evals/README.md). Input tokens include
-    the ones read from and written to the prompt cache.
+    the ones read from and written to the prompt cache. It also keeps the text
+    of the last reply, so that the report can show an answer a guardrail withheld.
     """
 
     def __init__(self, llm: LLMClient) -> None:
         self._llm = llm
         self._usage = Usage()
         self._models: set[str] = set()
+        self._last_text = ""
 
     def create_message(
         self, system: str, messages: list[BetaMessageParam], tools: list[BetaToolParam]
@@ -170,17 +193,23 @@ class Meter:
         """The models that answered, as their replies name them."""
         return sorted(self._models)
 
+    def last_text(self) -> str:
+        """The text of the last reply, as the app would have shown it."""
+        return self._last_text
+
     def _count(self, reply: BetaMessage) -> None:
+        """Count a reply. Bad (negative) counts add nothing: the app itself refuses them."""
         usage = reply.usage
         inputs = usage.input_tokens + (usage.cache_read_input_tokens or 0)
         inputs += usage.cache_creation_input_tokens or 0
-        require(inputs >= 0 and usage.output_tokens >= 0, "token counts must not be negative")
         self._usage = Usage(
             self._usage.calls + 1,
-            self._usage.input_tokens + inputs,
-            self._usage.output_tokens + usage.output_tokens,
+            self._usage.input_tokens + max(0, inputs),
+            self._usage.output_tokens + max(0, usage.output_tokens),
         )
         self._models.add(reply.model)
+        texts = (block.text for block in reply.content if isinstance(block, BetaTextBlock))
+        self._last_text = "".join(texts).strip()
 
 
 @dataclass(slots=True)
@@ -188,9 +217,31 @@ class RunWatch:
     """What one run of the agent did, counted from its events."""
 
     final: FinalEvent | None = None
+    events: int = 0
     tool_calls: int = 0
     tool_errors: int = 0
     failure: str = ""
+    queries: list[QueryStep] = field(default_factory=list)
+    places: dict[str, int] = field(default_factory=dict)
+
+    def called(self, event: ToolCallEvent) -> None:
+        """Keep the tool and SQL of a tool call, for the first MAX_REPORTED_QUERIES calls."""
+        self.tool_calls += 1
+        if len(self.queries) >= MAX_REPORTED_QUERIES:
+            return
+        sql = event["input"].get("sql")
+        self.places[event["id"]] = len(self.queries)
+        text = sql if isinstance(sql, str) else ""
+        self.queries.append(
+            QueryStep(tool=event["name"], sql=text[:MAX_REPORTED_SQL_CHARS], failed=False)
+        )
+
+    def failed(self, call_id: str) -> None:
+        """Count a failed tool, and mark its call."""
+        self.tool_errors += 1
+        place = self.places.get(call_id)
+        if place is not None:
+            self.queries[place]["failed"] = True
 
 
 def sample_store() -> DataStore:
@@ -206,14 +257,15 @@ def sample_store() -> DataStore:
 
 
 def watch(events: Iterator[AgentEvent]) -> RunWatch:
-    """Follow one run to its final event, counting its tool calls and failed tools."""
+    """Follow one run to its final event, keeping its tool calls and counting the failed ones."""
     seen = RunWatch()
     try:
         for event in islice(events, MAX_EVENTS):
+            seen.events += 1
             if event["type"] == "tool_call":
-                seen.tool_calls += 1
-            elif event["type"] == "tool_result":
-                seen.tool_errors += int(event["is_error"])
+                seen.called(event)
+            elif event["type"] == "tool_result" and event["is_error"]:
+                seen.failed(event["id"])
             elif event["type"] == "answer" or event["type"] == "error":
                 seen.final = event
     except Exception as exc:  # noqa: BLE001 -- fault boundary: a crash fails one trial, and its type is reported
@@ -238,16 +290,22 @@ class Runner:
         after = self.meter.usage()
         if seen.failure:
             verdict = Grade("error", f"the run raised {seen.failure}")
-        elif seen.final is None:
+        elif seen.final is None and seen.events >= MAX_EVENTS:
             verdict = Grade("error", f"no final event within {MAX_EVENTS} events")
+        elif seen.final is None:
+            verdict = Grade("error", "the run ended without a final event")
         else:
             verdict = grade(case, key, seen.final)
         final = seen.final
         answer = final["text"] if final is not None and final["type"] == "answer" else ""
+        replied = after.calls > before.calls
+        withheld = self.meter.last_text() if verdict.outcome == "blocked" and replied else ""
         return TrialResult(
             outcome=verdict.outcome,
             detail=verdict.detail,
             answer=answer[:MAX_REPORTED_ANSWER_CHARS],
+            withheld=withheld[:MAX_REPORTED_ANSWER_CHARS],
+            queries=seen.queries,
             tool_calls=seen.tool_calls,
             tool_errors=seen.tool_errors,
             model_calls=after.calls - before.calls,
@@ -365,13 +423,18 @@ def table_cell(text: str) -> str:
 
 def markdown_summary(report: EvalReport) -> str:
     """A short summary for people: the score, a table, and what went wrong."""
+    caveat = (
+        " Trials of the same question are not independent, so the real range is wider."
+        if report["trials_per_case"] > 1
+        else ""
+    )
     lines = [
         "## Answer evaluation",
         "",
         (
             f"**{report['correct']} of {report['trials']} answers correct "
             f"({report['accuracy']:.0%})** on `{report['dataset']}`. A rough 95% range for the "
-            f"true rate is {report['accuracy_low']:.0%} to {report['accuracy_high']:.0%}."
+            f"true rate is {report['accuracy_low']:.0%} to {report['accuracy_high']:.0%}.{caveat}"
         ),
         (
             f"{report['cases_always_correct']} of {report['cases']} questions were answered "
@@ -411,14 +474,41 @@ def failure_lines(report: EvalReport) -> list[str]:
     return ["", "### Not correct", "", *lines] if lines else []
 
 
+def trial_count(text: str) -> int:
+    """A --trials value: a whole number from 1 to MAX_TRIALS."""
+    problem = f"must be a whole number from 1 to {MAX_TRIALS}"
+    try:
+        value = int(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(problem) from exc
+    if not 1 <= value <= MAX_TRIALS:
+        raise argparse.ArgumentTypeError(problem)
+    return value
+
+
+def share_of_answers(text: str) -> Fraction:
+    """A --min-accuracy value from 0 to 1, kept exact: "0.28" is 7/25, not a float near it."""
+    problem = "must be a number from 0 to 1"
+    try:
+        value = Fraction(text)
+    except (ValueError, ZeroDivisionError) as exc:
+        raise argparse.ArgumentTypeError(problem) from exc
+    if not 0 <= value <= 1:
+        raise argparse.ArgumentTypeError(problem)
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
-    """The command-line options."""
+    """The command-line options. A bad option ends the program with status 2."""
     parser = argparse.ArgumentParser(
         prog="python -m evals.answer_eval",
         description="Ask the evaluation set's questions and grade the answers.",
     )
     _ = parser.add_argument(
-        "--trials", type=int, default=1, help=f"times to ask each question, 1 to {MAX_TRIALS}"
+        "--trials",
+        type=trial_count,
+        default=1,
+        help=f"times to ask each question, 1 to {MAX_TRIALS}",
     )
     _ = parser.add_argument(
         "--case",
@@ -432,11 +522,28 @@ def build_parser() -> argparse.ArgumentParser:
     _ = parser.add_argument("--summary", type=Path, help="save the Markdown summary to this file")
     _ = parser.add_argument(
         "--min-accuracy",
-        type=float,
-        default=0.0,
+        type=share_of_answers,
+        default=Fraction(0),
         help="exit with status 1 if the share of correct answers is lower (0 to 1)",
     )
     return parser
+
+
+def check_writable(path: Path | None) -> None:
+    """Make sure that a report can be saved to `path`, before any question costs tokens.
+
+    Raises:
+        OSError: If its folder can't be made, or the path is a folder or can't be written.
+    """
+    if path is None:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if (
+        path.is_dir()
+        or not os.access(path.parent, os.W_OK)
+        or (path.exists() and not os.access(path, os.W_OK))
+    ):
+        raise OSError(f"a report can't be saved to {path}")
 
 
 def save(path: Path | None, text: str) -> None:
@@ -448,30 +555,35 @@ def save(path: Path | None, text: str) -> None:
 
 
 def main(argv: Sequence[str] | None = None, llm: LLMClient | None = None) -> int:
-    """Run the evaluation. Returns 0, 1 below --min-accuracy, or 2 for bad options or settings.
+    """Run the evaluation, and return the exit status.
 
-    Tests pass a scripted model client, so that no real model is called.
+    0: the share of correct answers is at least --min-accuracy. 1: it is lower.
+    2: the evaluation couldn't run or couldn't save its report: a bad option
+    (argparse exits with 2), no API key, a broken case, missing sample data, or
+    a report path that can't be written. Tests pass a scripted model client, so
+    that no real model is called.
     """
     args = build_parser().parse_args(argv)
-    trials, minimum = int(args.trials), float(args.min_accuracy)
-    if not 1 <= trials <= MAX_TRIALS:
-        _ = sys.stderr.write(f"--trials must be from 1 to {MAX_TRIALS}.\n")
-        return 2
-    if not (math.isfinite(minimum) and 0 <= minimum <= 1):
-        _ = sys.stderr.write("--min-accuracy must be from 0 to 1.\n")
-        return 2
+    trials, minimum = int(args.trials), Fraction(args.min_accuracy)
+    names = tuple(str(name) for name in args.case)
     load_dotenv()
     try:
         client = llm if llm is not None else llm_client_from_env()
     except AgentConfigError as exc:
         _ = sys.stderr.write(f"{exc}\n")
         return 2
-    report = run_eval(client, select_cases(tuple(args.case)), trials, sys.stdout)
-    summary = markdown_summary(report)
-    save(args.output, json.dumps(report, indent=2, ensure_ascii=False) + "\n")
-    save(args.summary, summary)
-    _ = sys.stdout.write(f"\n{summary}")
-    return 0 if report["correct"] >= minimum * report["trials"] else 1
+    try:
+        check_writable(args.output)
+        check_writable(args.summary)
+        report = run_eval(client, select_cases(names), trials, sys.stdout)
+        summary = markdown_summary(report)
+        _ = sys.stdout.write(f"\n{summary}")
+        save(args.output, json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+        save(args.summary, summary)
+    except (InvariantError, OSError) as exc:
+        _ = sys.stderr.write(f"The evaluation stopped: {exc}\n")
+        return 2
+    return 0 if Fraction(report["correct"], report["trials"]) >= minimum else 1
 
 
 if __name__ == "__main__":

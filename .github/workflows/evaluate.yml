@@ -44,12 +44,15 @@ jobs:
     runs-on: ubuntu-latest
     # A deployment environment of its own (GitHub creates it on the first run).
     # Keep the API key in this environment's secrets (Settings, Environments,
-    # evaluation), and only this job can read it. A repository secret of the
-    # same name works too.
+    # evaluation), and protect it: GitHub gives its secrets to any job that
+    # names it, so allow only the main branch under "Deployment branches and
+    # tags" (or add a required reviewer). A repository secret of the same name
+    # works too, but every workflow can read that one.
     environment: evaluation
     # Each question takes about as long as in the app, so 19 questions take a
-    # few minutes, and five trials of each take about half an hour.
-    timeout-minutes: 60
+    # few minutes, and five trials of each about half an hour. The agent's own
+    # deadline (45 seconds a run) puts the worst case near 72 minutes.
+    timeout-minutes: 90
     steps:
       - name: Check out the code
         uses: actions/checkout@v7
