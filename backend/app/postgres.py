@@ -20,11 +20,17 @@ Safety model:
    can read the rows or pose as the database.
 3. Postgres runs only the few fixed queries in this file. Table and column
    names are always quoted by psycopg's `sql.Identifier`, never pasted in, and
-   only Postgres's own functions are used (search_path is pg_catalog).
+   only Postgres's own functions and casts are used: search_path is
+   pg_catalog, set again before every table, and a type counts as one of
+   Postgres's own only when it lives in pg_catalog. A column of a type that
+   someone created, such as an enum, becomes text through the type's output
+   function, because a cast to text could run code that the type's owner wrote.
 4. One read-only transaction (REPEATABLE READ) reads every table, so all the
    tables come from the same moment, and nothing can be written.
 5. The role must only read: a superuser, a role with powers such as
-   CREATEROLE, or a role that may change an imported table is refused.
+   CREATEROLE, a role that owns anything in the database, and a role with any
+   right beyond reading, anywhere in the database, are refused. So is a role
+   that could use such powers or rights through a role it is a member of.
 6. Without POSTGRES_TABLES, only tables owned by trusted roles are imported.
    Importing a view runs its SQL, so views are imported only when you list them.
 7. Every import has limits (Power of Ten rule 3): tables, rows, columns, cells,
@@ -113,21 +119,30 @@ APP_NAME: Final = "ai-data-analyst"
 SNAPSHOT_NOTE: Final = "Snapshot of the Postgres table"
 DEFAULT_SCHEMA: Final = "public"
 DEFAULT_SCHEMAS: Final = (DEFAULT_SCHEMA,)
-# Built-in and cloud roles whose members may do more than read.
+# Built-in and cloud roles whose members may do more than read: change or lock
+# any table, end other sessions, force a checkpoint, reach the server's files
+# and programs or other servers, or own the database.
 RISKY_ROLES: Final = (
     "pg_write_all_data",
+    "pg_maintain",
     "pg_signal_backend",
+    "pg_checkpoint",
+    "pg_signal_autovacuum_worker",
     "pg_execute_server_program",
     "pg_read_server_files",
     "pg_write_server_files",
+    "pg_create_subscription",
+    "pg_database_owner",
     "rds_superuser",
     "cloudsqlsuperuser",
     "azure_pg_admin",
     "alloydbsuperuser",
 )
 SOURCE_FIELDS: Final = 6  # the columns of a row from NAMED_TABLES_SQL or FOUND_TABLES_SQL
-ROLE_FIELDS: Final = 5
-COLUMN_FIELDS: Final = 3
+ROLE_FIELDS: Final = 6
+MAX_NAMED: Final = 10  # the most objects that one message names
+MAX_DOMAIN_DEPTH: Final = 16  # domains based on domains: the longest chain that is followed
+COLUMN_FIELDS: Final = 4
 
 # A name as SQL writes it: "Quoted" (a quote inside is doubled) or plain.
 _NAME_PART: Final = r'"(?:[^"\x00]|"")+"|[A-Za-z_][A-Za-z0-9_$]*'
@@ -143,14 +158,26 @@ _AUTH_FAILURE: Final = re.compile(
 _TLS_FAILURE: Final = re.compile(r"\bssl\b|certificate")
 
 type Kind = Literal[
-    "integer", "float", "decimal", "money", "boolean", "date", "timestamp", "utc", "text", "skip"
+    "integer",
+    "float",
+    "decimal",
+    "money",
+    "boolean",
+    "date",
+    "timestamp",
+    "utc",
+    "text",
+    "custom",
+    "skip",
 ]
 type Row = tuple[object, ...]
 type Query = sql.SQL | sql.Composed  # what psycopg runs: never a string pasted together
 type Batches = Generator[list[Row], None, None]
 type Tls = Literal["verified", "unverified", "off"]
 
-# Postgres base types by name. Every other type (text, arrays, JSON, ...) is text.
+# Postgres's own base types (in pg_catalog) by name. Its other types (text,
+# arrays, JSON, ...) are text. A type outside pg_catalog is "custom", whatever
+# its name (see read_column).
 TYPE_KINDS: Final[MappingProxyType[str, Kind]] = MappingProxyType(
     {
         "int2": "integer",
@@ -181,6 +208,7 @@ STAGE_TYPES: Final[MappingProxyType[Kind, StageType]] = MappingProxyType(
         "timestamp": "VARCHAR",
         "utc": "VARCHAR",
         "text": "VARCHAR",
+        "custom": "VARCHAR",
     }
 )
 # What each kind becomes when it is published (see datastore.cast_expression).
@@ -193,6 +221,7 @@ STAGE_CASTS: Final[MappingProxyType[Kind, Cast]] = MappingProxyType(
         "timestamp": "timestamp",
         "utc": "timestamp",
         "text": "text",
+        "custom": "text",
     }
 )
 # pandas types that keep a missing value missing. An integer column with a
@@ -224,29 +253,115 @@ STAGE_CHARS: Final[MappingProxyType[Kind, int]] = MappingProxyType(
         "timestamp": MAX_TIME_CHARS,
         "utc": MAX_TIME_CHARS,
         "text": MAX_CELL_CHARS + 1,  # one more, so that DuckDB sees which texts were cut
+        "custom": MAX_CELL_CHARS + 1,
     }
 )
 
 # Settings for this transaction only (is_local = true): only Postgres's own
-# functions are found, every query has time limits, and times, intervals and
-# floats are written the same way on every server.
+# functions are found, every query has time limits, and text, times, intervals,
+# floats and bytes are written the same way on every server. They are set again
+# before every table, because a listed view or a row-level security policy runs
+# its own code, which may change them. set_config() returns each new value.
 SETTINGS_SQL: Final = sql.SQL(
     "SELECT pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true), "
     "pg_catalog.set_config('statement_timeout', %s, true), "
     "pg_catalog.set_config('lock_timeout', %s, true), "
     "pg_catalog.set_config('idle_in_transaction_session_timeout', %s, true), "
+    "pg_catalog.set_config('client_encoding', 'UTF8', true), "
     "pg_catalog.set_config('TimeZone', 'UTC', true), "
     "pg_catalog.set_config('DateStyle', 'ISO, YMD', true), "
     "pg_catalog.set_config('IntervalStyle', 'iso_8601', true), "
-    "pg_catalog.set_config('extra_float_digits', '3', true)"
+    "pg_catalog.set_config('extra_float_digits', '3', true), "
+    "pg_catalog.set_config('bytea_output', 'hex', true)"
 )
 SETTINGS: Final = (str(STATEMENT_TIMEOUT_MS), str(LOCK_TIMEOUT_MS), str(IDLE_TIMEOUT_MS))
-# The powers of the role we log in as, and the risky roles it is a member of.
-ROLE_SQL: Final = sql.SQL(
-    "SELECT r.rolsuper, r.rolcreaterole, r.rolbypassrls, r.rolreplication, "
-    "ARRAY(SELECT g.rolname::text FROM pg_roles AS g WHERE g.rolname::text = ANY(%s) "
-    "AND pg_has_role(r.oid, g.oid, 'MEMBER') ORDER BY 1) "
-    "FROM pg_roles AS r WHERE r.rolname = CURRENT_USER"
+# The same settings as they are now, in the same order: after a table, they
+# show whether its code changed them while its rows were read.
+CURRENT_SETTINGS_SQL: Final = sql.SQL(
+    "SELECT pg_catalog.current_setting('search_path'), "
+    "pg_catalog.current_setting('statement_timeout'), "
+    "pg_catalog.current_setting('lock_timeout'), "
+    "pg_catalog.current_setting('idle_in_transaction_session_timeout'), "
+    "pg_catalog.current_setting('client_encoding'), "
+    "pg_catalog.current_setting('TimeZone'), "
+    "pg_catalog.current_setting('DateStyle'), "
+    "pg_catalog.current_setting('IntervalStyle'), "
+    "pg_catalog.current_setting('extra_float_digits'), "
+    "pg_catalog.current_setting('bytea_output')"
+)
+# The roles whose powers and rights the login may use: every role that the
+# login (SESSION_USER) or the current role is a member of, themselves included.
+# A member may use the rights of a role, or become it with SET ROLE. The login
+# counts too: with `options=-c role=reader`, a superuser could log in as itself
+# and then act as the reader, and become itself again at any time.
+_USED_ROLES: Final = sql.SQL(
+    "used AS (SELECT r.oid, r.rolname, r.rolsuper, r.rolcreaterole, r.rolcreatedb, "
+    "r.rolbypassrls, r.rolreplication FROM pg_roles AS r "
+    "WHERE pg_has_role(SESSION_USER, r.oid, 'MEMBER') "
+    "OR pg_has_role(CURRENT_USER, r.oid, 'MEMBER'))"
+)
+# The powers of those roles, and the risky roles among them.
+ROLE_SQL: Final = (
+    sql.SQL("WITH ")
+    + _USED_ROLES
+    + sql.SQL(
+        " SELECT bool_or(u.rolsuper), bool_or(u.rolcreaterole), bool_or(u.rolcreatedb), "
+        "bool_or(u.rolbypassrls), bool_or(u.rolreplication), ARRAY(SELECT v.rolname::text "
+        "FROM used AS v WHERE v.rolname::text = ANY(%s) ORDER BY 1) FROM used AS u"
+    )
+)
+# What those roles own in this database, and the database itself, as
+# Postgres describes each object, such as "type shop.status". An owner may
+# change or drop what it owns, and with it what depends on it: a type's owner
+# may rename the values of an enum that a table uses, or drop the column. The
+# whole database counts, not only the imported tables, because such
+# dependencies are many, and a role that only reads needs to own nothing.
+# (pg_shdepend lists every owner except the bootstrap superuser, which
+# ROLE_SQL refuses anyway.)
+OWNED_SQL: Final = (
+    sql.SQL("WITH ")
+    + _USED_ROLES
+    + sql.SQL(
+        ", db AS (SELECT d.oid FROM pg_database AS d WHERE d.datname = current_database()) "
+        "SELECT pg_describe_object(s.classid, s.objid, s.objsubid) FROM pg_shdepend AS s "
+        "WHERE s.deptype = 'o' AND s.refclassid = 'pg_authid'::regclass "
+        "AND s.refobjid IN (SELECT u.oid FROM used AS u) "
+        "AND (s.dbid IN (SELECT db.oid FROM db) OR (s.classid = 'pg_database'::regclass "
+        "AND s.objid IN (SELECT db.oid FROM db))) ORDER BY 1 LIMIT %s"
+    )
+)
+# Where those roles, or PUBLIC (every role), hold a right beyond reading: on a
+# table, view, sequence or column, anything but SELECT; on a schema, CREATE; on
+# this database, CREATE; on a large object, UPDATE. A grant option counts too:
+# with it, the role may hand its rights to others. Again the whole database
+# counts: Postgres checks the right on the table that a statement names, so a
+# change through a parent table, a view, or a foreign key that cascades
+# reaches an imported table all the same. Postgres's own catalogs are left
+# out: there, PUBLIC may only UPDATE pg_settings, which sets the session's own
+# settings, as SET does.
+RIGHTS_SQL: Final = (
+    sql.SQL("WITH ")
+    + _USED_ROLES
+    + sql.SQL(
+        ", acls(classid, objid, objsubid, acl, allowed) AS ("
+        "SELECT 'pg_class'::regclass, c.oid, 0, c.relacl, '{SELECT}'::text[] "
+        "FROM pg_class AS c WHERE c.relacl IS NOT NULL AND c.relnamespace NOT IN "
+        "('pg_catalog'::regnamespace, 'information_schema'::regnamespace) "
+        "UNION ALL SELECT 'pg_class'::regclass, c.oid, a.attnum, a.attacl, '{SELECT}' "
+        "FROM pg_attribute AS a JOIN pg_class AS c ON c.oid = a.attrelid "
+        "WHERE a.attacl IS NOT NULL AND c.relnamespace NOT IN "
+        "('pg_catalog'::regnamespace, 'information_schema'::regnamespace) "
+        "UNION ALL SELECT 'pg_namespace'::regclass, n.oid, 0, n.nspacl, '{USAGE}' "
+        "FROM pg_namespace AS n WHERE n.nspacl IS NOT NULL "
+        "UNION ALL SELECT 'pg_database'::regclass, d.oid, 0, d.datacl, '{CONNECT,TEMPORARY}' "
+        "FROM pg_database AS d WHERE d.datname = current_database() AND d.datacl IS NOT NULL "
+        "UNION ALL SELECT 'pg_largeobject'::regclass, l.oid, 0, l.lomacl, '{SELECT}' "
+        "FROM pg_largeobject_metadata AS l WHERE l.lomacl IS NOT NULL) "
+        "SELECT DISTINCT pg_describe_object(o.classid, o.objid, o.objsubid) "
+        "FROM acls AS o, aclexplode(o.acl) AS x "
+        "WHERE (x.grantee = 0 OR x.grantee IN (SELECT u.oid FROM used AS u)) "
+        "AND (x.is_grantable OR x.privilege_type <> ALL(o.allowed)) ORDER BY 1 LIMIT %s"
+    )
 )
 _TABLE_COLUMNS: Final = sql.SQL(
     "SELECT c.oid, n.nspname, c.relname, c.relkind, c.reltuples, "
@@ -260,15 +375,15 @@ NAMED_TABLES_SQL: Final = _TABLE_COLUMNS + sql.SQL(
     "WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') LIMIT %s"
 )
 # Without POSTGRES_TABLES: the tables (not views) in the schemas, owned by the
-# database's owner, this role or POSTGRES_OWNERS, with a column that this role
-# may read and that isn't binary. A partition is left out (its table holds its
-# rows), and so is a table that belongs to an extension.
+# database's owner or POSTGRES_OWNERS, with a column that this role may read
+# and that isn't binary. A partition is left out (its table holds its rows),
+# and so is a table that belongs to an extension. (This role owns no table:
+# OWNED_SQL has checked that.)
 FOUND_TABLES_SQL: Final = _TABLE_COLUMNS + sql.SQL(
     "WHERE c.relkind IN ('r', 'p', 'm') AND NOT c.relispartition "
     "AND n.nspname::text = ANY(%s) AND has_any_column_privilege(c.oid, 'SELECT') "
     "AND (c.relowner = (SELECT d.datdba FROM pg_database AS d "
     "WHERE d.datname = current_database()) "
-    "OR c.relowner = (SELECT r.oid FROM pg_roles AS r WHERE r.rolname = CURRENT_USER) "
     "OR c.relowner IN (SELECT r.oid FROM pg_roles AS r WHERE r.rolname::text = ANY(%s))) "
     "AND NOT EXISTS (SELECT 1 FROM pg_depend AS e WHERE e.classid = 'pg_class'::regclass "
     "AND e.objid = c.oid AND e.deptype = 'e') "
@@ -278,18 +393,24 @@ FOUND_TABLES_SQL: Final = _TABLE_COLUMNS + sql.SQL(
     "AND coalesce(nullif(t.typbasetype, 0), t.oid) <> 'bytea'::regtype) "
     "ORDER BY n.nspname, c.relname LIMIT %s"
 )
-# The chosen tables that this role may change.
-WRITABLE_SQL: Final = sql.SQL(
-    "SELECT c.oid FROM pg_class AS c WHERE c.oid = ANY(%s::oid[]) "
-    "AND has_table_privilege(c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE') LIMIT %s"
-)
-# The columns of one table that this role may read, with their base types (a
-# domain counts as the type it is based on) and full types, such as numeric(12,2).
+# The columns of one table that this role may read: each one's base type,
+# whether that type is one of Postgres's own (it lives in pg_catalog, where
+# only a superuser can create one), and its full type, such as numeric(12,2).
+# A domain counts as the type at the bottom of its chain: a domain may be
+# based on another domain. The walk stops after MAX_DOMAIN_DEPTH steps; a
+# deeper domain counts as a type that someone created.
 COLUMNS_SQL: Final = sql.SQL(
-    "SELECT a.attname, b.typname, "
-    "format_type(b.oid, CASE WHEN t.typtype = 'd' THEN t.typtypmod ELSE a.atttypmod END) "
-    "FROM pg_attribute AS a JOIN pg_type AS t ON t.oid = a.atttypid "
-    "JOIN pg_type AS b ON b.oid = CASE WHEN t.typtype = 'd' THEN t.typbasetype ELSE t.oid END "
+    "WITH RECURSIVE chain(attnum, oid, typmod, depth) AS ("
+    "SELECT a.attnum, a.atttypid, a.atttypmod, 0 FROM pg_attribute AS a "
+    "WHERE a.attrelid = %s::oid AND a.attnum > 0 AND NOT a.attisdropped "
+    "UNION ALL SELECT c.attnum, t.typbasetype, t.typtypmod, c.depth + 1 "
+    "FROM chain AS c JOIN pg_type AS t ON t.oid = c.oid "
+    "WHERE t.typtype = 'd' AND c.depth < %s) "
+    "SELECT a.attname, b.typname, b.typnamespace = 'pg_catalog'::regnamespace "
+    "AND b.typtype <> 'd', format_type(b.oid, c.typmod) "
+    "FROM pg_attribute AS a JOIN chain AS c ON c.attnum = a.attnum "
+    "AND c.depth = (SELECT max(d.depth) FROM chain AS d WHERE d.attnum = a.attnum) "
+    "JOIN pg_type AS b ON b.oid = c.oid "
     "WHERE a.attrelid = %s::oid AND a.attnum > 0 AND NOT a.attisdropped "
     "AND has_column_privilege(a.attrelid, a.attnum, 'SELECT') "
     "ORDER BY a.attnum LIMIT %s"
@@ -297,6 +418,10 @@ COLUMNS_SQL: Final = sql.SQL(
 
 # Messages for failures. They never hold the password, the host or the user.
 AUTH_FAILED: Final = "Postgres refused the login. Check the user and password in POSTGRES_URL."
+WRONG_ENCODING: Final = (
+    "Postgres sent text that isn't UTF-8: code in the database changed client_encoding "
+    "while the rows were read."
+)
 HOST_REFUSED: Final = (
     "Postgres doesn't accept this login from this computer (see its pg_hba.conf). "
     "If the server only allows TLS, remove sslmode=disable from POSTGRES_URL."
@@ -562,11 +687,16 @@ def tls_parameters(url: str) -> dict[str, str]:
 
 
 def tls_status(url: str) -> Tls:
-    """How the connection is protected: verified TLS, TLS without a check, or none."""
+    """How the connection is protected: verified TLS, TLS without a check, or none.
+
+    sslmode=prefer and sslmode=allow count as none: they fall back to no TLS
+    without a word, for example when someone on the network answers that the
+    server has no TLS. The password then travels in the clear.
+    """
     mode = str(conninfo_to_dict(url).get("sslmode") or "verify-full")
     if mode == "verify-full":
         return "verified"
-    return "off" if mode == "disable" else "unverified"
+    return "unverified" if mode in {"require", "verify-ca"} else "off"
 
 
 def scrub(message: str, url: str) -> str:
@@ -610,8 +740,15 @@ def too_long(seconds: float) -> str:
     )
 
 
-def read_column(name: str, type_name: str, full_type: str) -> Column:
-    """What a Postgres column becomes, from its base type and its full type."""
+def read_column(name: str, type_name: str, builtin: bool, full_type: str) -> Column:
+    """What a Postgres column becomes, from its base type and its full type.
+
+    A type's name proves nothing: anyone who may create objects in a schema
+    can create a type called bool there. So the name counts only for a type
+    of Postgres's own (builtin), and every other type is "custom".
+    """
+    if not builtin:
+        return Column(name, "custom")
     kind = TYPE_KINDS.get(type_name, "text")
     found = _NUMERIC_TYPE.fullmatch(full_type) if kind == "decimal" else None
     if found is not None:
@@ -632,7 +769,17 @@ def select_expression(column: Column) -> sql.Composable:
                 v=value, n=sql.Literal(MAX_NUMBER_CHARS)
             )
         case "text":
+            # A type of Postgres's own: only a superuser can define its cast to text.
             return sql.SQL("left({}::text, {})").format(name, sql.Literal(MAX_CELL_CHARS + 1))
+        case "custom":
+            # A type that someone created, such as an enum. Its owner may define
+            # a cast to text that runs any code, so we never cast: concat()
+            # writes the value with the type's output function, as psql shows
+            # it. num_nulls() keeps NULL apart from a row whose fields are all
+            # NULL, which IS NULL would mix up.
+            return sql.SQL("left(CASE WHEN num_nulls({v}) = 0 THEN concat({v}) END, {n})").format(
+                v=name, n=sql.Literal(MAX_CELL_CHARS + 1)
+            )
         case _:
             require(column.kind in SELECT_TEMPLATES, f"{column.kind} columns are not read")
             return SELECT_TEMPLATES[column.kind].format(name)
@@ -665,14 +812,32 @@ def batch_rows(columns: Sequence[Column]) -> int:
     return max(1, min(MAX_BATCH_ROWS, BATCH_BYTES // row_bytes))
 
 
+def to_series(cells: Sequence[object], column: StagedColumn) -> pd.Series:
+    """One column of a batch, with a type that keeps NULLs as NULLs.
+
+    Raises:
+        PostgresError: If Postgres sent a value of another type.
+    """
+    try:
+        return pd.Series(list(cells), dtype=PANDAS_TYPES[column.stage_type])
+    except (TypeError, ValueError):
+        raise PostgresError(
+            f"Postgres sent a value that is not {column.stage_type} for the column {column.name}."
+        ) from None
+
+
 def to_frame(batch: Sequence[Row], staged: Sequence[StagedColumn]) -> pd.DataFrame:
-    """One batch of rows as a DataFrame, each column with a type that keeps NULLs as NULLs."""
+    """One batch of rows as a DataFrame.
+
+    Raises:
+        PostgresError: If Postgres sent a value of another type than the column's.
+    """
     require(bool(batch), "a batch has at least one row")
     values = list(zip(*batch, strict=True))
     require(len(values) == len(staged), "every row has one value per column")
-    data: dict[str, object] = {}
-    for column, cells in zip(staged, values, strict=True):
-        data[column.name] = pd.Series(list(cells), dtype=PANDAS_TYPES[column.stage_type])
+    data = {
+        column.name: to_series(cells, column) for column, cells in zip(staged, values, strict=True)
+    }
     return pd.DataFrame(data, columns=[column.name for column in staged])
 
 
@@ -810,6 +975,9 @@ class PsycopgDatabase:
             found = self._connection.execute(query, params).fetchmany(max_rows + 1)
         except psycopg.Error as exc:
             raise self._failure(exc) from None
+        except UnicodeError:
+            raise PostgresError(WRONG_ENCODING) from None
+        self._check_encoding()
         if len(found) > max_rows:
             raise PostgresError(f"The database returned more than {max_rows:,} rows.")
         return found
@@ -824,11 +992,14 @@ class PsycopgDatabase:
                 _ = cursor.execute(query)
                 for _ in range(max_batches):
                     batch = cursor.fetchmany(size)
+                    self._check_encoding()
                     if not batch:
                         return
                     yield batch
         except psycopg.Error as exc:
             raise self._failure(exc) from None
+        except UnicodeError:
+            raise PostgresError(WRONG_ENCODING) from None
 
     def cancel(self) -> None:
         """Ask Postgres to stop the running query."""
@@ -840,6 +1011,15 @@ class PsycopgDatabase:
     def close(self) -> None:
         """Close the connection."""
         self._connection.close()
+
+    def _check_encoding(self) -> None:
+        """Stop if the text no longer comes as UTF-8: code in the database changed it.
+
+        psycopg reads text in the encoding that Postgres says it sends, so the
+        text would arrive with other characters, or not at all.
+        """
+        if self._connection.info.encoding != "utf-8":
+            raise PostgresError(WRONG_ENCODING)
 
     def _failure(self, exc: psycopg.Error) -> PostgresError:
         """Log the details of a failed query, and return an error that is safe to show."""
@@ -857,6 +1037,8 @@ class PsycopgConnector:
                 settings.url,
                 connect_timeout=CONNECT_TIMEOUT_S,
                 application_name=APP_NAME,
+                # Before the role's own setting, which may name another encoding.
+                client_encoding="UTF8",
                 # Notice a connection that died, instead of waiting for it forever.
                 keepalives=1,
                 keepalives_idle=KEEPALIVE_IDLE_S,
@@ -875,34 +1057,75 @@ class PsycopgConnector:
         connection.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
         database = PsycopgDatabase(connection, settings.url)
         try:
-            _ = database.rows(SETTINGS_SQL, SETTINGS, 1)
+            _ = apply_settings(database)
         except BaseException:
             database.close()
             raise
         return database
 
 
+def apply_settings(database: Database) -> Row:
+    """Set the transaction's settings (see SETTINGS_SQL).
+
+    Returns:
+        Their values, as Postgres writes them.
+
+    Raises:
+        PostgresError: If the query fails.
+    """
+    found = database.rows(SETTINGS_SQL, SETTINGS, 1)
+    require(len(found) == 1, "one row of settings")
+    return found[0]
+
+
+def check_settings(database: Database, expected: Row) -> None:
+    """Stop if the settings are no longer the ones that apply_settings() set.
+
+    A listed view, or a row-level security policy, runs its own code while the
+    rows are read, and that code may change them: then dates, numbers or text
+    may have been read wrong. (Code that changes them and changes them back
+    before the end goes unseen: SECURITY.md says which code runs.)
+
+    Raises:
+        PostgresError: If they changed.
+    """
+    found = database.rows(CURRENT_SETTINGS_SQL, (), 1)
+    if found != [expected]:
+        raise PostgresError(
+            "Code in the database changed the import's settings while the rows were read, "
+            "so values may have been read wrong. A view or a row-level security policy "
+            "runs code that changes them."
+        )
+
+
 def check_role(database: Database) -> None:
     """Stop if the role may do more than read: a superuser, CREATEROLE, a risky role, ...
+
+    Its powers count, and so do those of every role it is a member of, and of
+    the login itself (see ROLE_SQL).
 
     Raises:
         PostgresError: If it may.
     """
     found = database.rows(ROLE_SQL, (list(RISKY_ROLES),), 1)
     require(len(found) == 1 and len(found[0]) == ROLE_FIELDS, "one row about the role")
-    superuser, create_role, bypass_rls, replication, members = found[0]
+    superuser, create_role, create_db, bypass_rls, replication, members = found[0]
     flags = (
         ("superuser", superuser),
         ("CREATEROLE", create_role),
+        ("CREATEDB", create_db),
         ("BYPASSRLS", bypass_rls),
         ("REPLICATION", replication),
     )
     require(isinstance(members, list), "the risky roles come as a list")
     roles = [str(member) for member in members] if isinstance(members, list) else []
     powers = [power for power, held in flags if held is True] + roles
+    if superuser is True:
+        powers = ["superuser"]  # a member of every role, who may do anything: that says it all
     if powers:
         raise PostgresError(
-            f"POSTGRES_URL logs in as a role that may do more than read ({', '.join(powers)}). "
+            f"POSTGRES_URL logs in as a role that may do more than read ({', '.join(powers)}), "
+            "by itself or through a role it is a member of. "
             "Log in as a role that may only read the tables (see SECURITY.md)."
         )
 
@@ -966,20 +1189,44 @@ def found_sources(database: Database, settings: PostgresSettings) -> list[Source
     return [to_source(row) for row in found]
 
 
-def refuse_writable(database: Database, sources: Sequence[Source]) -> None:
-    """Stop if this role may change one of the tables.
+def some_of(labels: Sequence[str]) -> str:
+    """The first MAX_NAMED labels, joined, and "…" if there are more."""
+    more = ", …" if len(labels) > MAX_NAMED else ""
+    return ", ".join(labels[:MAX_NAMED]) + more
+
+
+def refuse_owner(database: Database) -> None:
+    """Stop if the role, or a role it is a member of, owns anything (see OWNED_SQL).
 
     Raises:
-        PostgresError: If it may.
+        PostgresError: If it does. The message names what it owns.
     """
-    oids = [source.oid for source in sources]
-    found = database.rows(WRITABLE_SQL, (oids, len(oids)), len(oids))
-    writable = {int(str(row[0])) for row in found}
-    labels = [source.ref.label for source in sources if source.oid in writable]
-    if labels:
+    found = database.rows(OWNED_SQL, (MAX_NAMED + 1,), MAX_NAMED + 1)
+    if found:
+        owned = some_of([str(row[0]) for row in found])
         raise PostgresError(
-            f"POSTGRES_URL logs in as a role that may change {', '.join(labels)}. "
-            "Log in as a role that may only read the tables (see SECURITY.md)."
+            f"POSTGRES_URL logs in as a role that owns {owned}, by itself or through a role "
+            "it is a member of. An owner may change or drop what it owns, and what depends on "
+            "it, such as a column of its type. Log in as a role that owns nothing "
+            "(see SECURITY.md)."
+        )
+
+
+def refuse_rights(database: Database) -> None:
+    """Stop if the role may do more than read anywhere in the database (see RIGHTS_SQL).
+
+    Raises:
+        PostgresError: If it may. The message names where.
+    """
+    found = database.rows(RIGHTS_SQL, (MAX_NAMED + 1,), MAX_NAMED + 1)
+    if found:
+        where = some_of([str(row[0]) for row in found])
+        raise PostgresError(
+            f"POSTGRES_URL logs in as a role that may do more than read in {where}: it, a "
+            "role it is a member of, or PUBLIC holds a right there beyond reading, or may "
+            "grant its rights to others. Through a parent table, a view or a foreign key, a "
+            "change can reach the imported tables. Log in as a role that may only read "
+            "(see SECURITY.md)."
         )
 
 
@@ -1008,13 +1255,13 @@ def read_columns(database: Database, source: Source) -> list[Column]:
         PostgresError: If there are none, or too many.
     """
     limit = MAX_IMPORT_COLUMNS + 1
-    found = database.rows(COLUMNS_SQL, (source.oid, limit), limit)
+    found = database.rows(COLUMNS_SQL, (source.oid, MAX_DOMAIN_DEPTH, source.oid, limit), limit)
     if not found:
         raise PostgresError("This role may not read any of its columns.")
     if len(found) > MAX_IMPORT_COLUMNS:
         raise PostgresError(f"It has more than {MAX_IMPORT_COLUMNS:,} columns.")
-    require(all(len(row) == COLUMN_FIELDS for row in found), "three fields per column")
-    return [read_column(str(row[0]), str(row[1]), str(row[2])) for row in found]
+    require(all(len(row) == COLUMN_FIELDS for row in found), "four fields per column")
+    return [read_column(str(row[0]), str(row[1]), row[2] is True, str(row[3])) for row in found]
 
 
 class Budget:
@@ -1113,6 +1360,8 @@ def import_table(
         PostgresError: If the table can't be read, or passes a limit.
         DatasetError: If DuckDB can't store it.
     """
+    # Again: code that ran for a table imported before this one may have changed them.
+    settings = apply_settings(database)
     columns = read_columns(database, job.source)
     kept = [column for column in columns if column.kind != "skip"]
     if not kept:
@@ -1123,6 +1372,7 @@ def import_table(
             "Import a view that filters or sums it up instead."
         )
     row_count, staged = stream_rows(database, store, job, kept, budget)
+    check_settings(database, settings)
     reports = store.stage_report(job.key, staged)
     settled = [settle(column, report) for column, report in zip(staged, reports, strict=True)]
     note = snapshot_note(job, row_count, columns, settled, reports)
@@ -1140,11 +1390,12 @@ def import_all(
         DatasetError: If DuckDB can't store the snapshots.
     """
     check_role(database)
+    refuse_owner(database)
+    refuse_rights(database)
     if settings.tables:
         sources = named_sources(database, settings.tables)
     else:
         sources = found_sources(database, settings)
-    refuse_writable(database, sources)
     names = snapshot_names(sources)
     now = datetime.now(UTC)
     taken = now.strftime("%Y-%m-%d %H:%M")
