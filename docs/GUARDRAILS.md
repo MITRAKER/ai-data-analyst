@@ -163,4 +163,6 @@ See [the harness README](../backend/evals/README.md) for the scenario/report
 contract. These are deterministic application regression fixtures, not a live
 model refusal benchmark or comprehensive security assessment. They do not
 establish multi-user isolation, production readiness, customer adoption, or
-business ROI. Preserve the original live benchmark outcomes separately.
+business ROI. Preserve the original live benchmark outcomes separately. To
+measure the answers of the live model, run the evaluation set (`make evaluate`,
+described in the same README); it needs an API key and spends tokens.

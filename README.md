@@ -45,7 +45,7 @@ Postgres are copied into DuckDB first, as read-only snapshots.
 - [ ] **Step 4:** Postgres support, evaluation set, demo
   - [x] Import tables from Postgres as read-only snapshots (API and CLI)
   - [x] Postgres in the web UI
-  - [ ] An evaluation set that measures the agent's answers
+  - [x] An evaluation set that measures the agent's answers
   - [ ] A demo
 
 ## Run it with Docker Compose
@@ -229,6 +229,28 @@ Every pull request has to pass these checks before it is merged:
 web UI's. [CONTRIBUTING.md](CONTRIBUTING.md)
 explains the workflow, and [SECURITY.md](SECURITY.md) explains how the app keeps
 AI-written SQL and Python in check and how to report a vulnerability.
+
+### Measuring the answers
+
+The checks above test our code, with scripted model replies. The evaluation set
+tests the answers of the real model: 19 questions about the sample data, from
+totals to rankings, changes and shares, plus three that the data can't answer.
+Each has an answer key that a SQL query computes, and plain code grades each
+reply: the right number (exact, correctly rounded, or within 0.1%), the right
+name first, or a reply that names the missing input and says it is missing. It
+needs your API key and spends tokens, so it runs only when you ask:
+
+```bash
+make evaluate              # every question once; make evaluate TRIALS=3 asks three times
+```
+
+It prints the score with a rough 95% range, each question that failed and why,
+and the tokens it used. The full report, with every answer, the text of any
+answer a guardrail withheld, and the SQL of each step, is in
+`artifacts/answer-eval.json`. On GitHub, the Evaluate workflow runs it when you
+press "Run workflow" in the Actions tab; it needs the `ANTHROPIC_API_KEY`
+secret, best kept in a protected environment. See
+[backend/evals/README.md](backend/evals/README.md).
 
 ## Tech stack
 

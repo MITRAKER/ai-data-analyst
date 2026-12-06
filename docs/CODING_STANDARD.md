@@ -41,6 +41,7 @@ version.
 | --- | --- | --- |
 | `backend/app/` (the application) | Yes | Yes |
 | `backend/tools/` (the checker itself) | Yes | Yes |
+| `backend/evals/` (the evaluations) | No | Yes |
 | `backend/tests/` | No | Yes |
 
 The web UI in `frontend/` is TypeScript, so other tools check it: ESLint with
@@ -51,6 +52,13 @@ The tests are exempt from the Power of Ten checker. pytest is built around
 `assert`, test helpers pass functions around, and test data is often a list at
 module level. Rules 5, 6 and 9 would forbid all of that. The tests still pass
 every other check: lint, formatting, both type checkers, and warnings as errors.
+
+The evaluations in `backend/evals/` are exempt for a similar reason: they drive
+the app from the outside, like the tests. The answer evaluation wraps the model
+client to count its tokens, and the checker reads a wrapper whose
+`create_message` calls the wrapped client's `create_message` as recursion (see
+[What the checker cannot see](#what-the-checker-cannot-see)). They pass the
+other checks, and `make test` measures their coverage.
 
 Shell scripts (`scripts/`) are checked by ShellCheck. The GitHub Actions files
 (`.github/`) are checked by zizmor and against their JSON schemas. Both run in
@@ -426,7 +434,9 @@ which code review covers:
   library later calls back, the checker does not see that call.
 - **Protocols.** A call through a `Protocol` is treated as a call to every class
   in the checked code that has a method of that name. This can report a cycle
-  that cannot happen at run time; split the method names if that occurs.
+  that cannot happen at run time; split the method names if that occurs. A
+  wrapper that implements a protocol by calling the same method of the object
+  it wraps can't split them, so keep such wrappers out of the checked code.
 - **The size of what a `for` loop walks over.** Rule 2 is satisfied by `for`,
   but the checker cannot prove that the thing being looped over is finite. Loop
   over capped results and fixed ranges.
