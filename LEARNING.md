@@ -1778,8 +1778,11 @@ and a test can show exactly what it accepts. Each case names its grader:
 before the grader sees it, and it passes only a value that a query returned:
 exact, or correctly rounded to two or more decimals, sign included. So
 "$2.05 million" never reaches the grader (the run ends "blocked", and the
-system prompt asks for exact amounts anyway), and "fell by 63.29%" counts only
-when the agent's query returned the fall as a positive number. The tolerance is
+system prompt asks for exact amounts anyway). "fell by 63.29%" gets through
+whether the agent's query returned the change with its sign (-63.29%) or the
+fall as a positive number, because the guard lets words attached to an amount
+say that it fell, but "rose by 63.29%" over a change of -63.29% is blocked.
+The graders read signs the way the guard does, too. The tolerance is
 for grounded values from slightly different queries, such as total revenue
 worked out from price, quantity and discount: 2,048,350.01 instead of
 2,048,349.76. And the guard withholds only numbers that *no* query returned, so
@@ -1807,7 +1810,11 @@ a share of the total ("West led with $572,569.11, $27,214.42 more than East").
 The guard withholds that on purpose, and the system prompt forbids it, so look
 at the prompt or the model. Sometimes the guard is too strict: a sign, a
 rounding or a date format that it doesn't read the way a person would. Then
-the guard needs a fix, with a test.
+the guard needs a fix, with a test. The first review of this evaluation set
+found three: a minus before a currency symbol (`-$5`), the Unicode minus sign
+(`−5`), and month labels such as `2025-05`, which the guard read as the
+numbers 2025 and 5. The guard now reads all three the way a person does, and
+`docs/GUARDRAILS.md` explains how.
 
 "wrong" is the interesting one. The grounding guard checks that every number in
 an answer came from a query, not that it came from the *right* query. A test
