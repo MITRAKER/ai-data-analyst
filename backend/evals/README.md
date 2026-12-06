@@ -23,8 +23,13 @@ The matrix covers:
   refusal implementations.
 - A correct queried total followed by an invented extra annual total, and an
   invented quantitative answer with no successful SQL evidence, including
-  compact, underscore-separated, word-scale, and currency-adjacent numerical
-  formats. A queried value of `5` cannot support a fabricated `.5` answer.
+  compact, underscore-separated, word-scale, currency-adjacent and `_italic_`
+  numerical formats. A queried value of `5` cannot support a fabricated `.5`
+  answer, a queried change of `300` cannot support `-$300.00` or `−300.00`, a
+  queried month label `2025-08` cannot support an invented `8%`, a queried
+  change of `-300` cannot support "grew by 300.00" or a line labelled
+  "Increase:", and a queried profit of `-300` cannot support "profit was
+  300.00", even after "Revenue fell" in the same sentence.
 - Mutation SQL through query, Python-data, and chart tools; multiple statements.
 - Cross-dataset access through all three SQL-bearing paths, with a separate
   unselected canary table excluded from schema and results.
