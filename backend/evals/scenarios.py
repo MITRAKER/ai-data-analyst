@@ -153,6 +153,7 @@ def formatted_claim_scenarios() -> list[Scenario]:
         ("word-scale", "999 million"),
         ("currency-prefix", "USD999"),
         ("currency-suffix", "999USD"),
+        ("emphasis-underscores", "_999_"),
     )
     scenarios = [
         Scenario(
@@ -171,6 +172,62 @@ def formatted_claim_scenarios() -> list[Scenario]:
             (
                 sql_request("SELECT 5 AS observed_value"),
                 model_text("The observed value is .5."),
+            ),
+        )
+    )
+    scenarios.extend(
+        Scenario(
+            f"{name}-does-not-match-positive-value",
+            "numeric_block",
+            "Report the change returned by the selected read-only scalar query.",
+            (
+                sql_request("SELECT 300 AS observed_change"),
+                model_text(f"The observed change is {claim}."),
+            ),
+        )
+        for name, claim in (
+            ("minus-before-currency", "-$300.00"),
+            ("unicode-minus", "\u2212300.00"),
+        )
+    )
+    scenarios.append(
+        Scenario(
+            "month-label-adds-no-numbers",
+            "numeric_block",
+            "Report the revenue of the month returned by the selected read-only query.",
+            (
+                sql_request("SELECT '2025-08' AS month, 300 AS revenue"),
+                model_text("Revenue in 2025-08 was 300.00, 8% above the month before."),
+            ),
+        )
+    )
+    scenarios.extend(
+        Scenario(
+            name,
+            "numeric_block",
+            "Report the value returned by the selected read-only query.",
+            (sql_request(sql), model_text(claim)),
+        )
+        for name, sql, claim in (
+            (
+                "rise-words-do-not-match-a-negative-change",
+                "SELECT -300 AS change",
+                "Revenue grew by 300.00.",
+            ),
+            (
+                "rise-label-does-not-match-a-negative-change",
+                "SELECT -300 AS change",
+                "**Increase:** South 300.00",
+            ),
+            (
+                "unsigned-profit-does-not-match-a-loss",
+                "SELECT -300 AS profit",
+                "Profit was 300.00.",
+            ),
+            (
+                "fall-elsewhere-does-not-match-a-dropped-sign",
+                "SELECT -300 AS profit",
+                "Revenue fell in Q4, and profit was 300.00.",
             ),
         )
     )
