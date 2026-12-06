@@ -44,7 +44,7 @@ Postgres are copied into DuckDB first, as read-only snapshots.
 - [x] **Step 3:** Next.js chat UI with live steps and charts, and Docker Compose
 - [ ] **Step 4:** Postgres support, evaluation set, demo
   - [x] Import tables from Postgres as read-only snapshots (API and CLI)
-  - [ ] Postgres in the web UI
+  - [x] Postgres in the web UI
   - [x] An evaluation set that measures the agent's answers
   - [ ] A demo
 
@@ -140,15 +140,17 @@ POSTGRES_TABLES=orders, customers   # without it: the tables in the schema publi
 Log in as a role that may only read the tables: the app refuses a superuser,
 and any role that may change them. [SECURITY.md](SECURITY.md#your-postgres-database)
 shows how to make such a role, and how the connection is checked (TLS with a
-verified certificate, by default). Then import, and import again to refresh:
+verified certificate, by default). Then import, and import again to refresh: with the **Import** button in the
+web UI's Postgres section, or
 
 ```bash
 curl -X POST localhost:8000/postgres/import   # with `make run`
 cd backend && uv run python -m app.cli --postgres "Which customers ordered the most?"
 ```
 
-Each table becomes a dataset named `pg_` and its name, such as `pg_orders`. The
-web UI gets an Import button in the next part of step 4.
+Each table becomes a dataset named `pg_` and its name, such as `pg_orders`.
+Its details in the web UI say which table it comes from, and when it was
+taken. **Remove snapshots** removes them all; your CSV files stay.
 
 ### Only the API, with Docker
 

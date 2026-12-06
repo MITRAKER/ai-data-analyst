@@ -142,21 +142,25 @@ web UI treats every answer from the network as untrusted, too, and it keeps
 other websites out:
 
 7. **One way in.** The browser talks only to the web UI's own server. That
-   server passes on only the five calls the page needs: list, upload and
-   describe datasets, check whether the agent is ready, and ask a question.
-   `POST /query`, which runs any SQL it gets, is not one of them. In Docker
-   Compose, the API publishes no port, so only the web UI's server can reach
-   it, and the API needs no CORS settings.
+   server passes on only the eight calls the page needs: list, upload and
+   describe datasets, check whether the agent is ready, ask a question, and,
+   for Postgres, read the settings, import the tables and remove the
+   snapshots. `POST /query`, which runs any SQL it gets, is not one of them.
+   The import passes on no body: which database and which tables come only
+   from the API's own settings, never from the page. In Docker Compose, the
+   API publishes no port, so only the web UI's server can reach it, and the
+   API needs no CORS settings.
 8. **Only for the app's own page.** Every website you visit runs code in the
    same browser as the app. The web UI's server (`frontend/src/lib/guard.ts`)
    refuses the two tricks such a site could use:
    - A *cross-site request*: the other site's page makes your browser send an
-     upload or a question to the app. It can't read the answer, but it could
-     replace a dataset with fake numbers, or spend your API credits. The
-     browser names the sender in the `Sec-Fetch-Site` and `Origin` headers, so
-     the server refuses an upload or a question from any other origin (403). A
-     question must also be sent as JSON (415 otherwise): a page from another
-     site may send JSON only with the server's permission, which it never gets.
+     upload, a question, an import or a removal to the app. It can't read the
+     answer, but it could replace a dataset with fake numbers, spend your API
+     credits, or keep your database busy with imports. The browser names the
+     sender in the `Sec-Fetch-Site` and `Origin` headers, so the server
+     refuses any of these from another origin (403). A question must also be
+     sent as JSON (415 otherwise): a page from another site may send JSON only
+     with the server's permission, which it never gets.
    - *DNS rebinding*: the other site points its own host name at `127.0.0.1`,
      so the browser treats the app as part of that site, and its page could
      read your data. Each request still carries that name in its `Host`
@@ -171,13 +175,13 @@ other websites out:
      because the server compares it with the `Origin` header.
 
    The API refuses both tricks too (`BrowserCheck` in `backend/app/main.py`),
-   wherever it runs. That matters with `make run`, where your browser can
-   reach it: a POST from another website's page gets 403, and any host name
-   but `localhost`, `127.0.0.1` and `[::1]` gets 421, on every route but
-   `/health`, which only says that the server is up. `ALLOWED_HOSTS` adds
-   names to both servers. In Docker Compose, `compose.yaml` adds `api`, the
-   name the web UI's server calls the API by; the API's Docker image reads no
-   `.env` file, so pass any other name with `docker run -e ALLOWED_HOSTS=...`.
+   wherever it runs. That matters with `make run`, where your browser can reach
+   it: a POST or a DELETE from another website's page gets 403, and any host
+   name but `localhost`, `127.0.0.1` and `[::1]` gets 421, on every route but
+   `/health`, which only says that the server is up. `ALLOWED_HOSTS` adds names
+   to both servers. In Docker Compose, `compose.yaml` adds `api`, the name the
+   web UI's server calls the API by; the API's Docker image reads no `.env`
+   file, so pass any other name with `docker run -e ALLOWED_HOSTS=...`.
 9. **Checked before use.** The page checks the shape of every response and every
    streamed event at run time before it uses them. Uploads and questions that
    are too large are refused by the web UI's server, from their
@@ -228,23 +232,60 @@ code is in `backend/app/postgres.py`.
     ```
 
     and use `sslrootcert=/certs/ca.pem`. Turn TLS off (`sslmode=disable`) only
-    for a database on your own computer or private network.
+    for a database on your own computer or private network. `sslmode=prefer`
+    and `sslmode=allow` fall back to no TLS without a word, for example when
+    someone on the network answers that the server has none, and the password
+    then travels in the clear. So `GET /postgres` reports them as `off`, like
+    `disable`.
 14. **A few fixed queries, in one read-only snapshot.** Postgres runs only the
     app's own queries. Table and column names are always quoted, never pasted
     in, and only Postgres's own functions are used (`search_path` is
     `pg_catalog`), so a function in your schema can't stand in for one of them.
+    No code that someone else wrote runs either. A type counts as Postgres's own
+    only when it lives in `pg_catalog`, where only a superuser can create one,
+    whatever its name: anyone who may create objects in a schema can create an
+    enum named `bool` there. A domain counts as the type at the bottom of its
+    chain of domains, up to 16 deep. A column of any other type, such as an
+    enum, is written as text by the type's output function and never cast,
+    because the type's owner may define a cast that runs any SQL, inside the
+    import and as its role. The settings (the `search_path`, the time limits,
+    and how text, dates, times and numbers are written) are set again before
+    every table, and checked after it. A view that you list, or a row-level
+    security policy, runs its own SQL while the rows are read: if it changed
+    them, values may have been read wrong, and the import stops. Text always
+    comes as UTF-8, even when the role's own setting asks for another
+    encoding, and the import stops as soon as Postgres sends anything else.
     One `REPEATABLE READ READ ONLY` transaction reads every table, so all of
     them come from the same moment, and nothing can be written. Each query may
     run for 1 minute, wait 5 seconds for a lock, and sit idle for 2 minutes.
 15. **A role that may only read.** The app refuses to import as a superuser,
-    as a role with the powers `CREATEROLE`, `BYPASSRLS` or `REPLICATION`, as a
-    member of a powerful role (such as `pg_signal_backend`, or a cloud's admin
-    role, such as `rds_superuser`), or as a role that may change one of the
-    tables. Row-level security still applies to the role.
+    as a role with the powers `CREATEROLE`, `CREATEDB`, `BYPASSRLS` or
+    `REPLICATION`, or as a member of a powerful role, such as
+    `pg_signal_backend` (ends other sessions), `pg_maintain` (may lock any
+    table), `pg_checkpoint` (may make the server write everything to disk at
+    once), `pg_database_owner` (the database's owner) or a cloud's admin role,
+    such as `rds_superuser`. It also refuses a role that
+    owns anything in the database, such as a table, a schema or a type: an
+    owner may change or drop what it owns, and with it what depends on it,
+    such as a column of its type. And it refuses a role that holds any right
+    beyond reading anywhere in the database: on a table, view, sequence or
+    column, any right but `SELECT`; on a schema or on the database, `CREATE`;
+    on a large object, `UPDATE`; and anywhere, the right to grant its rights
+    to others. Rights given to `PUBLIC` count too. The whole database counts,
+    not only the tables you import, because a change reaches a table in many
+    ways: a delete from a parent table deletes rows of its partitions,
+    Postgres writes through a view into its table, and a foreign key may
+    delete rows in another table. Every role counts that the login is a member
+    of, because a member may use its rights or become it with `SET ROLE`. So
+    does the login itself when it acts as another role
+    (`options=-c role=analyst`), because it may switch back at any time.
+    Row-level security still applies to the role.
 16. **Only the tables you trust.** Without `POSTGRES_TABLES`, the app imports
-    only tables that belong to the database's owner, to the role itself, or to
-    a role in `POSTGRES_OWNERS`, and never views. A view runs its own SQL when
-    it is read, so a view is imported only when you list it.
+    only tables that belong to the database's owner or to a role in
+    `POSTGRES_OWNERS`, and never views. A view runs its own SQL when it is
+    read, so a view is imported only when you list it. The same goes for the
+    row-level security policies of a table: their SQL runs as the role that
+    reads the table, so they are as trusted as the table's owner.
 17. **Limits.** At most 20 tables per import. Per table, at most 1,000,000
     rows, 10,000,000 cells and 50 MB of text, and 40,000,000 cells and 200 MB
     of text for all the tables together. An import may take 4 minutes; then
@@ -270,6 +311,15 @@ GRANT SELECT ON public.orders, public.customers TO analyst;
 -- Or only some columns: GRANT SELECT (id, total, created_at) ON public.orders TO analyst;
 ```
 
+Keep the role on its own: it must own nothing, and hold no right beyond
+reading anywhere in the database, and so must every role that it is a member
+of. Rights given to `PUBLIC` count for every role. On Postgres 14 or older,
+`PUBLIC` may create tables in the schema `public`, so the import refuses every
+role there until you run `REVOKE CREATE ON SCHEMA public FROM PUBLIC;`, which
+is the default since Postgres 15. When the import names an object where
+`PUBLIC` holds a right beyond reading, every role may use that right: revoke
+it.
+
 The import reads every row of a table. On a busy production database, import
 from a replica, or list a view that sums the rows up.
 
@@ -291,8 +341,9 @@ Firecracker (a lightweight virtual machine), with no network access.
 Also keep in mind:
 
 - **No login.** Neither the web UI nor the API has authentication or rate
-  limits. Anyone who can reach them can upload data, read every dataset and ask
-  the agent questions, which spends your API credits. Layer 8 keeps other
+  limits. Anyone who can reach them can upload data, import your Postgres
+  tables, read every dataset and ask the agent questions, which spends your
+  API credits. Layer 8 keeps other
   websites from doing this through your browser, but not a program that can
   reach the server itself. Run them on your own computer, or put authentication
   in front of them before other people can reach them. Docker Compose publishes
@@ -302,6 +353,14 @@ Also keep in mind:
   all have size limits, so one request cannot make the app grow without bound.
 - **A limited agent loop.** The agent stops after a fixed number of steps, so a
   confused agent cannot loop, and spend money, forever.
+- **Code in your database still runs.** A view that you list, and the
+  row-level security policies of a table, run their own SQL as the import's
+  role while the rows are read. Layer 14 stops the import when that code
+  leaves the settings changed, but not when it changes them and changes them
+  back, and it can't see what else the code does with the role's rights, such
+  as calling a function that runs with its owner's rights
+  (`SECURITY DEFINER`). So list only views whose code you trust: like the
+  tables' owners, they decide what lands in the snapshot.
 - **Your rows go to Anthropic.** To answer, the agent sends column names, a few
   sample rows and query results to the Claude API, for a Postgres snapshot just
   as for a CSV file. Import only tables that you may share with it. Text in a

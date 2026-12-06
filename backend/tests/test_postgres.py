@@ -130,11 +130,21 @@ def test_tls_is_verified_unless_the_url_says_otherwise(url: str, expected: dict[
     assert pg.tls_parameters(url) == expected
 
 
-def test_tls_status() -> None:
-    assert pg.tls_status(URL) == "verified"
-    assert pg.tls_status(URL + "?sslmode=verify-full") == "verified"
-    assert pg.tls_status(URL + "?sslmode=require") == "unverified"
-    assert pg.tls_status(URL + "?sslmode=disable") == "off"
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        ("", "verified"),
+        ("?sslmode=verify-full", "verified"),
+        ("?sslmode=verify-ca", "unverified"),
+        ("?sslmode=require", "unverified"),
+        # These fall back to no TLS without a word: no protection at all.
+        ("?sslmode=prefer", "off"),
+        ("?sslmode=allow", "off"),
+        ("?sslmode=disable", "off"),
+    ],
+)
+def test_tls_status(mode: str, expected: str) -> None:
+    assert pg.tls_status(URL + mode) == expected
 
 
 # --- Messages ----------------------------------------------------------------
@@ -205,7 +215,12 @@ def test_table_names() -> None:
     ],
 )
 def test_read_column(base: str, full: str, expected: Column) -> None:
-    assert pg.read_column("c", base, full) == expected
+    assert pg.read_column("c", base, True, full) == expected
+
+
+@pytest.mark.parametrize("base", ["bool", "int4", "numeric", "bytea", "mood"])
+def test_a_type_outside_pg_catalog_is_custom_whatever_its_name(base: str) -> None:
+    assert pg.read_column("c", base, False, f"shop.{base}") == Column("c", "custom")
 
 
 def test_snapshot_query_casts_every_kind() -> None:
@@ -218,6 +233,7 @@ def test_snapshot_query_casts_every_kind() -> None:
         Column("Note", "text"),
         Column("ok", "boolean"),
         Column("f", "float"),
+        Column("mood", "custom"),
     ]
     query = pg.snapshot_query(TableRef("crm", "Customers"), columns).as_string(None)
     assert query == (
@@ -226,7 +242,9 @@ def test_snapshot_query_casts_every_kind() -> None:
         "CASE WHEN length(\"price\"::numeric::text) > 100 THEN 'NaN' "
         'ELSE "price"::numeric::text END, '
         '("at" AT TIME ZONE \'UTC\')::text, "day"::text, left("Note"::text, 10001), '
-        '"ok", "f"::text FROM "crm"."Customers" LIMIT 1000001'
+        '"ok", "f"::text, '
+        'left(CASE WHEN num_nulls("mood") = 0 THEN concat("mood") END, 10001) '
+        'FROM "crm"."Customers" LIMIT 1000001'
     )
 
 
@@ -238,6 +256,7 @@ def test_staged_columns() -> None:
     assert pg.staged_column(Column("a", "date"), "a").cast == "date"
     assert pg.staged_column(Column("a", "utc"), "a").cast == "timestamp"
     assert pg.staged_column(Column("a", "text"), "a").cast == "text"
+    assert pg.staged_column(Column("a", "custom"), "a") == StagedColumn("a", "VARCHAR", "text")
     assert pg.staged_column(Column("a", "float"), "a") == StagedColumn("a", "VARCHAR", "double")
     assert pg.staged_column(Column("a", "integer"), "a") == StagedColumn("a", "BIGINT")
 
@@ -248,6 +267,8 @@ def test_batch_rows_bounds_the_memory_of_one_fetch() -> None:
     size = pg.batch_rows(texts)
     assert size * 10 * (MAX_CELL_CHARS + 1) * pg.BYTES_PER_CHAR <= pg.BATCH_BYTES
     assert pg.batch_rows([Column(f"t{i}", "text") for i in range(1_000)]) == 1
+    customs = [Column(f"c{i}", "custom") for i in range(10)]
+    assert pg.batch_rows(customs) == size  # a custom type arrives as text, cut like text
 
 
 def report(lost: int = 0, cut: int = 0, digits: int = 0, scale: int = 0) -> ColumnReport:
@@ -290,15 +311,23 @@ def test_snapshot_note_says_what_changed() -> None:
 @pytest.mark.parametrize(
     ("role", "powers"),
     [
-        ((True, True, True, True, []), "superuser, CREATEROLE, BYPASSRLS, REPLICATION"),
-        ((False, False, False, False, ["pg_signal_backend"]), "pg_signal_backend"),
+        # A superuser is a member of every role, risky ones included: "superuser" says it all.
+        ((True, True, True, True, True, ["pg_maintain"]), "superuser"),
+        ((False, True, True, False, True, []), "CREATEROLE, CREATEDB, REPLICATION"),
+        ((False, False, False, False, False, ["pg_checkpoint", "pg_signal_backend"]),
+         "pg_checkpoint, pg_signal_backend"),
     ],
-)
+)  # fmt: skip
 def test_a_role_that_may_do_more_than_read_is_refused(
     role: tuple[object, ...], powers: str
 ) -> None:
-    with pytest.raises(PostgresError, match=f"may do more than read \\({powers}\\)"):
+    with pytest.raises(PostgresError) as caught:
         pg.check_role(FakeDatabase([], role=role))
+    assert str(caught.value) == (
+        f"POSTGRES_URL logs in as a role that may do more than read ({powers}), by itself or "
+        "through a role it is a member of. Log in as a role that may only read the tables "
+        "(see SECURITY.md)."
+    )
     pg.check_role(FakeDatabase([], role=READER))
 
 
@@ -329,13 +358,47 @@ def test_found_tables() -> None:
         _ = pg.found_sources(many, PostgresSettings(url=URL))
 
 
-def test_a_role_that_may_change_a_table_is_refused() -> None:
-    writable = small_table("w")
-    writable.writable = True
-    database = FakeDatabase([small_table("a"), writable])
-    sources = pg.named_sources(database, pg.parse_tables("a, w"))
-    with pytest.raises(PostgresError, match=r"may change public\.w\. Log in"):
-        pg.refuse_writable(database, sources)
+def test_a_role_that_owns_anything_is_refused() -> None:
+    database = FakeDatabase([])
+    pg.refuse_owner(database)
+    database.owned = ["schema live", "type shop.status"]
+    with pytest.raises(PostgresError) as caught:
+        pg.refuse_owner(database)
+    assert str(caught.value) == (
+        "POSTGRES_URL logs in as a role that owns schema live, type shop.status, by itself or "
+        "through a role it is a member of. An owner may change or drop what it owns, and what "
+        "depends on it, such as a column of its type. Log in as a role that owns nothing "
+        "(see SECURITY.md)."
+    )
+    # A long list is cut.
+    database.owned = [f"table public.t{index:02}" for index in range(30)]
+    with pytest.raises(
+        PostgresError, match=r"owns table public\.t00, .*, table public\.t09, …, by"
+    ):
+        pg.refuse_owner(database)
+
+
+def test_a_role_that_may_do_more_than_read_anywhere_is_refused() -> None:
+    database = FakeDatabase([])
+    pg.refuse_rights(database)
+    database.rights = ["column note of table public.orders", "table public.customers"]
+    with pytest.raises(PostgresError) as caught:
+        pg.refuse_rights(database)
+    assert str(caught.value) == (
+        "POSTGRES_URL logs in as a role that may do more than read in column note of table "
+        "public.orders, table public.customers: it, a role it is a member of, or PUBLIC holds a "
+        "right there beyond reading, or may grant its rights to others. Through a parent "
+        "table, a view or a foreign key, a change can reach the imported tables. "
+        "Log in as a role that may only read (see SECURITY.md)."
+    )
+
+
+def test_the_role_is_checked_before_any_table_is_chosen() -> None:
+    database = FakeDatabase([small_table("a")])
+    database.rights = ["table public.a"]
+    with pytest.raises(PostgresError, match="may do more than read"):
+        _ = importer(database, "a").run(DataStore())
+    assert database.queries == ["ROLE_SQL", "OWNED_SQL", "RIGHTS_SQL"]
 
 
 def test_two_tables_may_not_get_the_same_name() -> None:
@@ -401,6 +464,60 @@ def test_import_converts_every_kind_of_column() -> None:
         [None, None, None, None, None, None, None, None, None],
     ]  # fmt: skip
     assert staging_schemas(store) == 0
+
+
+def test_a_type_that_someone_created_arrives_as_text() -> None:
+    # Types outside pg_catalog, whatever their names: Postgres sends them as text.
+    tickets = FakeTable(
+        schema="public",
+        name="tickets",
+        columns=[
+            ("id", "int4", "integer"),
+            ("status", "shop.bool", "shop.bool"),
+            ("extra", "shop.bytea", "shop.bytea"),
+        ],
+        rows=[(1, "open", "()"), (2, None, None)],
+    )
+    store = DataStore()
+    result = importer(FakeDatabase([tickets]), "tickets").run(store)
+    assert result["tables"][0]["note"].endswith("UTC, 2 rows.")  # no binary column left out
+    info = store.describe("pg_tickets")
+    assert [column["type"] for column in info["columns"]] == ["BIGINT", "VARCHAR", "VARCHAR"]
+    rows = store.run_query("SELECT * FROM pg_tickets ORDER BY id", 5)["rows"]
+    assert rows == [[1, "open", "()"], [2, None, None]]
+
+
+def test_the_settings_are_set_again_before_every_table_and_checked_after_it() -> None:
+    # A listed view runs its own code, which may change them for the rest of the transaction.
+    database = FakeDatabase([small_table("a"), small_table("b")])
+    _ = importer(database, "a, b").run(DataStore())
+    table = ["SETTINGS_SQL", "COLUMNS_SQL", "snapshot", "CURRENT_SETTINGS_SQL"]
+    checks = ["ROLE_SQL", "OWNED_SQL", "RIGHTS_SQL"]
+    assert database.queries == [*checks, "NAMED_TABLES_SQL", *table, *table]
+
+
+def test_a_table_whose_code_changes_the_settings_is_not_imported() -> None:
+    meddler = small_table("meddler")
+    meddler.meddles = True
+    database = FakeDatabase([small_table("a"), meddler])
+    store = DataStore()
+    with pytest.raises(PostgresError) as caught:
+        _ = importer(database, "a, meddler").run(store)
+    assert str(caught.value) == (
+        "public.meddler: Code in the database changed the import's settings while the rows "
+        "were read, so values may have been read wrong. A view or a row-level security "
+        "policy runs code that changes them."
+    )
+    assert store.list_tables() == []
+
+
+@pytest.mark.parametrize(("base", "value"), [("bool", "yes"), ("int8", "seven")])
+def test_a_value_of_another_type_stops_the_import_with_a_message(base: str, value: str) -> None:
+    odd = FakeTable(schema="public", name="odd", columns=[("v", base, base)], rows=[(value,)])
+    with pytest.raises(
+        PostgresError, match=r"Postgres sent a value that is not \w+ for the column v\."
+    ):
+        _ = importer(FakeDatabase([odd]), "odd").run(DataStore())
 
 
 def test_refresh_replaces_every_old_snapshot_and_keeps_csv_files(sample_bytes: bytes) -> None:
