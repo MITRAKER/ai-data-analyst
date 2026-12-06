@@ -17,15 +17,14 @@ from typing import Final, Literal
 from app.agent.events import FinalEvent
 from app.agent.grounding import (
     DECIMAL_PRECISION,
-    ISO_DATE,
-    LIST_MARKER,
     MAX_NUMBER_EXPONENT,
     MAX_NUMERIC_CLAIMS,
     MAX_TOKEN_CHARS,
     NUMBER,
-    NUMERIC_UNDERSCORE,
     PERCENT_SCALE,
     PERCENT_SUFFIX,
+    answer_text,
+    claim_text,
     numeric_value,
     parsed_claim,
     separate_currency,
@@ -234,11 +233,12 @@ def worded_direction(sentence: str) -> int:
 def numeric_claims(text: str) -> tuple[Claim, ...]:
     """Every number that a reply states, read the way the grounding guard reads them.
 
-    ISO dates and the numbers of numbered lists are not claims, and currency
-    codes are split from their digits ("USD100" is 100).
+    The text goes through the guard's own steps: the numbers of numbered lists
+    and ISO dates are not claims, signs are read where the guard reads them
+    (the Unicode minus sign and "-$5" are negative), and currency codes are
+    split from their digits ("USD100" is 100).
     """
-    normalized = NUMERIC_UNDERSCORE.sub("", LIST_MARKER.sub("", ISO_DATE.sub("", text)))
-    normalized = separate_currency(normalized)
+    normalized = separate_currency(claim_text(answer_text(text)))
     claims: list[Claim] = []
     for match in islice(NUMBER.finditer(normalized), MAX_NUMERIC_CLAIMS):
         suffix = normalized[match.end() :]
