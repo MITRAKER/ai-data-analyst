@@ -15,9 +15,38 @@ from dataclasses import dataclass, field
 from app import postgres as pg
 from app.postgres import Batches, Database, PostgresError, PostgresSettings, Query, Row
 
-# rolsuper, rolcreaterole, rolbypassrls, rolreplication, risky roles: a role that may only read.
-READER: tuple[object, ...] = (False, False, False, False, [])
+# superuser, CREATEROLE, CREATEDB, BYPASSRLS, REPLICATION, risky roles: a role that may only read.
+READER: tuple[object, ...] = (False, False, False, False, False, [])
+# The settings as Postgres writes them after SETTINGS_SQL, in its order.
+PINNED: Row = (
+    "pg_catalog, pg_temp",
+    "1min",
+    "5s",
+    "2min",
+    "UTF8",
+    "UTC",
+    "ISO, YMD",
+    "iso_8601",
+    "3",
+    "hex",
+)
 CANCEL_WAIT_S = 5.0
+QUERY_NAMES = (
+    "SETTINGS_SQL",
+    "CURRENT_SETTINGS_SQL",
+    "ROLE_SQL",
+    "OWNED_SQL",
+    "RIGHTS_SQL",
+    "NAMED_TABLES_SQL",
+    "FOUND_TABLES_SQL",
+    "COLUMNS_SQL",
+)
+
+
+def catalog_column(name: str, base_type: str, full_type: str) -> Row:
+    """A column as COLUMNS_SQL returns it: name, type name, whether pg_catalog's, full type."""
+    schema, _, type_name = base_type.rpartition(".")
+    return (name, type_name, schema == "", full_type)
 
 
 @dataclass
@@ -27,6 +56,9 @@ class FakeTable:
     Each row holds the values as Postgres sends them after select_expression():
     integers, booleans, and text for every other kind. Binary columns are left
     out of the rows, as they are left out of the query.
+
+    A column's base type is a type of Postgres's own, such as "int4", or a
+    type outside pg_catalog with its schema, such as "shop.mood".
     """
 
     schema: str
@@ -37,7 +69,7 @@ class FakeTable:
     estimate: float = -1.0
     kind: str = "r"
     readable: bool = True
-    writable: bool = False
+    meddles: bool = False  # reading its rows changes the settings, as a view's code could
 
     def catalog_row(self) -> Row:
         """The table as NAMED_TABLES_SQL and FOUND_TABLES_SQL return it."""
@@ -52,6 +84,10 @@ class FakeDatabase:
         for index, table in enumerate(self.tables, start=1):
             table.oid = table.oid or 1000 + index
         self.role = role
+        self.owned: list[str] = []  # what the role owns, as OWNED_SQL describes it
+        self.rights: list[str] = []  # where it may do more than read (RIGHTS_SQL)
+        self.settings: Row = ()
+        self.queries: list[str] = []  # the name of each query, in order: "ROLE_SQL", ...
         self.snapshot_queries: list[str] = []
         self.current: FakeTable | None = None
         self.cancelled = threading.Event()
@@ -65,8 +101,23 @@ class FakeDatabase:
         return found
 
     def _answer(self, query: Query, params: Sequence[object]) -> list[Row]:
+        self.queries.extend(name for name in QUERY_NAMES if getattr(pg, name) is query)
+        if query is pg.SETTINGS_SQL:
+            assert params == pg.SETTINGS
+            self.settings = PINNED
+            return [PINNED]
+        if query is pg.CURRENT_SETTINGS_SQL:
+            return [self.settings]
         if query is pg.ROLE_SQL:
             return [self.role]
+        if query is pg.OWNED_SQL or query is pg.RIGHTS_SQL:
+            found = self.owned if query is pg.OWNED_SQL else self.rights
+            limit = params[0]
+            assert isinstance(limit, int)
+            return [(label,) for label in found[:limit]]
+        return self._tables_answer(query, params)
+
+    def _tables_answer(self, query: Query, params: Sequence[object]) -> list[Row]:
         if query is pg.NAMED_TABLES_SQL:
             schemas, names = params[0], params[1]
             assert isinstance(schemas, list)
@@ -78,21 +129,20 @@ class FakeDatabase:
             assert isinstance(schemas, list)
             found = [t for t in self.tables if t.schema in schemas and t.kind != "v"]
             return [t.catalog_row() for t in found if t.readable]
-        if query is pg.WRITABLE_SQL:
-            oids = params[0]
-            assert isinstance(oids, list)
-            return [(t.oid,) for t in self.tables if t.oid in oids and t.writable]
         if query is pg.COLUMNS_SQL:
             self.current = next(t for t in self.tables if t.oid == params[0])
-            return [tuple(column) for column in self.current.columns]
+            return [catalog_column(*column) for column in self.current.columns]
         raise AssertionError(f"unexpected query: {query!r}")
 
     def batches(self, query: Query, size: int, max_batches: int) -> Batches:
         assert self.current is not None, "the columns are read before the rows"
+        self.queries.append("snapshot")
         self.snapshot_queries.append(query.as_string(None))
         if self.slow:
             assert self.cancelled.wait(CANCEL_WAIT_S), "the watchdog should cancel the query"
             raise PostgresError(pg.query_failure("57014"))
+        if self.current.meddles:
+            self.settings = ("public", *PINNED[1:])
         rows = self.current.rows
         for start in range(0, len(rows), size)[:max_batches]:
             yield rows[start : start + size]
