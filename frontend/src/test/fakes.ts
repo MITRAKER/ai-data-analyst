@@ -1,4 +1,7 @@
 // Helpers that build fake server responses for the tests.
+import { act } from "@testing-library/react";
+import { vi } from "vitest";
+
 import type { AgentEvent } from "@/lib/events";
 
 const encoder = new TextEncoder();
@@ -46,6 +49,58 @@ export function openStream(signal: AbortSignal, ...events: Record<string, unknow
 /** A JSON response, like FastAPI's. */
 export function json(body: unknown, status = 200): Response {
   return Response.json(body, { status });
+}
+
+export type Handler = (init?: RequestInit) => Response | Promise<Response>;
+
+/** The Postgres settings when POSTGRES_URL is not set, as the API sends them. */
+export const NO_POSTGRES = {
+  configured: false,
+  detail: "POSTGRES_URL is not set.",
+  tls: null,
+  tables: [],
+  schemas: [],
+  last_import: null,
+};
+
+/**
+ * A fake server: "METHOD /path" -> response. Any other request fails, and the
+ * page shows that something went wrong. Postgres isn't set up, unless the
+ * routes say otherwise.
+ */
+export function serve(routes: Record<string, Handler>) {
+  const all: Record<string, Handler> = { "GET /api/postgres": () => json(NO_POSTGRES), ...routes };
+  const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+    const key = `${init?.method ?? "GET"} ${url}`;
+    const handler = all[key];
+    if (handler === undefined) {
+      throw new Error(`unexpected request: ${key}`);
+    }
+    return handler(init);
+  });
+  vi.stubGlobal("fetch", fetch);
+  return fetch;
+}
+
+/** A response that the test sends later, by calling `answer`. */
+export function later() {
+  const answers: ((response: Response) => void)[] = [];
+  return {
+    respond: () =>
+      new Promise<Response>((resolve) => {
+        answers.push(resolve);
+      }),
+    /** The requests made so far. */
+    count: () => answers.length,
+    /** Answer request number `index` (0 is the first). */
+    answer: async (index: number, response: Response) => {
+      await act(async () => {
+        answers[index]?.(response);
+        // Let the app read the answer and update the page.
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+    },
+  };
 }
 
 // Events as the API sends them (snake_case, like backend/app/agent/events.py).

@@ -9,12 +9,14 @@ import { StatusBanner } from "@/components/StatusBanner";
 import { useAgentStatus } from "@/hooks/useAgentStatus";
 import { useConversation } from "@/hooks/useConversation";
 import { useDatasets } from "@/hooks/useDatasets";
+import { usePostgres } from "@/hooks/usePostgres";
 
 import styles from "./AnalystApp.module.css";
 
 /** The whole app: datasets on the left, the conversation on the right. */
 export function AnalystApp() {
   const datasets = useDatasets();
+  const postgres = usePostgres(datasets.refresh);
   const conversation = useConversation();
   const agent = useAgentStatus();
   const questionBox = useRef<HTMLTextAreaElement>(null);
@@ -38,7 +40,7 @@ export function AnalystApp() {
         <h1 className={styles.title}>AI Data Analyst</h1>
         <span className={styles.tagline}>Ask questions about your data in plain English.</span>
       </header>
-      <DatasetPanel datasets={datasets} />
+      <DatasetPanel datasets={datasets} postgres={postgres} />
       <main className={styles.main}>
         <ConversationView
           banner={<StatusBanner agent={agent} />}

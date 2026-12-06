@@ -19,6 +19,11 @@
  * - one that contains "link" gets a chart whose text tries to add a link,
  *   as a crafted CSV file could;
  * - any other question gets the same answer, with a table and a chart.
+ *
+ * Postgres is set up, with one table: POST /postgres/import copies it into a
+ * snapshot named pg_orders, as the API would. All the browser tests share
+ * this server, and run at the same time, so a test may find the snapshot
+ * there already.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { text } from "node:stream/consumers";
@@ -29,6 +34,13 @@ interface DatasetInfo {
   row_count: number;
   columns: { name: string; type: string }[];
   sample: unknown[][];
+  note?: string;
+}
+
+interface ImportResult {
+  taken_at: string;
+  tables: { name: string; source: string; row_count: number; note: string }[];
+  removed: string[];
 }
 
 const SALES: DatasetInfo = {
@@ -42,6 +54,21 @@ const SALES: DatasetInfo = {
   sample: [
     ["2025-01-01T00:00:00", "West", 812.5],
     ["2025-01-01T00:00:00", "East", 640],
+  ],
+};
+
+/** The Postgres table public.orders, as its snapshot shows it. */
+const ORDERS: DatasetInfo = {
+  name: "pg_orders",
+  row_count: 2,
+  columns: [
+    { name: "id", type: "BIGINT" },
+    { name: "customer", type: "VARCHAR" },
+    { name: "amount", type: "DOUBLE" },
+  ],
+  sample: [
+    [1, "Ada", 12.5],
+    [2, "Grace", 7],
   ],
 };
 
@@ -125,6 +152,9 @@ const datasets = new Map<string, DatasetInfo>([["sales", SALES]]);
 /** Questions whose stream was closed before the answer ended. */
 const closed = new Set<string>();
 
+/** What the last import did, since this server started. */
+let lastImport: ImportResult | null = null;
+
 function sendJson(response: ServerResponse, status: number, body: unknown): void {
   response.writeHead(status, { "Content-Type": "application/json" });
   response.end(JSON.stringify(body));
@@ -169,6 +199,29 @@ function describe(response: ServerResponse, name: string): void {
   } else {
     sendJson(response, 200, info);
   }
+}
+
+/** POST /postgres/import: (re)place the snapshot of public.orders. */
+function importTables(response: ServerResponse): void {
+  // "2026-12-05T08:30:00.000Z" -> "2026-12-05 08:30", as the API writes it.
+  const now = new Date().toISOString();
+  const note = `Snapshot of the Postgres table public.orders, taken ${now.slice(0, 16).replace("T", " ")} UTC, 2 rows.`;
+  datasets.set(ORDERS.name, { ...ORDERS, note });
+  lastImport = {
+    taken_at: now,
+    tables: [{ name: ORDERS.name, source: "public.orders", row_count: ORDERS.row_count, note }],
+    removed: [],
+  };
+  sendJson(response, 200, lastImport);
+}
+
+/** DELETE /postgres/snapshots */
+function removeSnapshots(response: ServerResponse): void {
+  const removed = [...datasets.keys()].filter((name) => name.startsWith("pg_")).sort();
+  for (const name of removed) {
+    datasets.delete(name);
+  }
+  sendJson(response, 200, { removed });
 }
 
 /** Send pings until the client leaves, as the API does while the agent works. */
@@ -233,6 +286,31 @@ const ROUTES = new Map<string, Handler>([
     "GET /agent/status",
     (_request, response) => {
       sendJson(response, 200, { ready: true, detail: "" });
+    },
+  ],
+  [
+    "GET /postgres",
+    (_request, response) => {
+      sendJson(response, 200, {
+        configured: true,
+        detail: "",
+        tls: "verified",
+        tables: ["public.orders"],
+        schemas: ["public"],
+        last_import: lastImport,
+      });
+    },
+  ],
+  [
+    "POST /postgres/import",
+    (_request, response) => {
+      importTables(response);
+    },
+  ],
+  [
+    "DELETE /postgres/snapshots",
+    (_request, response) => {
+      removeSnapshots(response);
     },
   ],
   ["POST /ask/stream", ask],
