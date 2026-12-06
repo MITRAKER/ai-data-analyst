@@ -1095,8 +1095,8 @@ Postgres database, and the agent analyzes them like any other dataset.
 | `backend/app/postgres.py` | The import: its settings, the connection, the checks of the role, the few fixed queries it runs, its limits, and copying the rows into DuckDB |
 | `backend/app/datastore.py` | A staging area for the rows, and publishing the snapshots all at once |
 | `backend/app/main.py`, `backend/app/cli.py` | `GET /postgres`, `POST /postgres/import`, `DELETE /postgres/snapshots`, and `--postgres` for the CLI |
-| `backend/tests/postgres_fakes.py`, `tests/test_postgres.py` | A fake database, and about 70 tests with it |
-| `backend/tests/test_postgres_live.py`, `scripts/test-postgres.sh` | 17 tests against a real Postgres server that only talks TLS |
+| `backend/tests/postgres_fakes.py`, `tests/test_postgres.py` | A fake database, and about 90 tests with it |
+| `backend/tests/test_postgres_live.py`, `scripts/test-postgres.sh` | 51 tests against a real Postgres server that only talks TLS |
 
 ### The big idea: copy the data, don't hand over the database
 
@@ -1151,18 +1151,22 @@ that row.
 ### Settings for our transaction only
 
 The first query of the transaction sets a few things, with
-`set_config(name, value, true)`. The `true` means "for this transaction only",
-so nothing changes for anyone else:
+`set_config(name, value, true)`. The import sets them again before every
+table, and checks them after it (the second security review below explains
+why). The `true` means "for this transaction only", so nothing changes for
+anyone else:
 
 | Setting | Why |
 |---|---|
 | `search_path = pg_catalog, pg_temp` | Only Postgres's own functions are found. Someone who can create a function named `left()` in your schema can't make our query call theirs |
 | `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout` | No query runs for more than a minute, waits more than 5 seconds for a lock, or holds a transaction open (which keeps Postgres from cleaning up old rows) |
-| `TimeZone`, `DateStyle`, `IntervalStyle`, `extra_float_digits` | Dates, times and numbers arrive as the same text on every server, so DuckDB reads them right |
+| `TimeZone`, `DateStyle`, `IntervalStyle`, `extra_float_digits`, `bytea_output` | Dates, times, numbers and bytes arrive as the same text on every server, so DuckDB reads them right |
+| `client_encoding = UTF8` | Text arrives as UTF-8, whatever the role's own setting asks for. The connection string asks for it too |
 
 The live tests log in as a role whose own settings try to mislead the import:
-dates the British way (`31/01/2025`), floats with fewer digits, and a fake
-`left()` function first in its `search_path`. The import must still get every
+dates the British way (`31/01/2025`), floats with fewer digits, text in Shift
+JIS (a Japanese encoding), and a fake `left()` function first in its
+`search_path`. The import must still get every
 value right. To check that the tests really test this, we broke the import on
 purpose, five times: without the `DateStyle` setting, without the
 `search_path`, without `extra_float_digits`, with READ COMMITTED, and without
@@ -1181,7 +1185,9 @@ So the app asks for `sslmode=verify-full`: TLS, a certificate signed by a
 certificate authority (CA) that we trust, and the server's name on it. The
 trusted authorities are the list in Python's `certifi` package. Some cloud
 databases sign their certificates with their own CA; for them, you add
-`sslrootcert=/path/to/ca.pem` to `POSTGRES_URL`.
+`sslrootcert=/path/to/ca.pem` to `POSTGRES_URL`. If you write
+`sslmode=prefer` yourself, `GET /postgres` says TLS is `off`: that mode
+promises nothing (see the security review below).
 
 The test server shows both sides. `scripts/test-postgres.sh` makes a small CA
 with `openssl`, signs a certificate for `localhost` with it, and starts Postgres
@@ -1203,9 +1209,11 @@ needs.
 
 So the app refuses to import as a superuser, as a role with powers such as
 `CREATEROLE` or `BYPASSRLS`, as a member of a powerful role such as
-`pg_signal_backend` (which may end other sessions), or as a role that may
-change one of the tables (`has_table_privilege(..., 'INSERT, UPDATE, DELETE,
-TRUNCATE')`). `SECURITY.md` shows how to create a role that passes.
+`pg_signal_backend` (which may end other sessions), as a role that owns
+anything in the database, or as a role that may do anything but read anywhere
+in it. Every role that the login may use counts, not just its own name. The
+two security reviews below explain how the checks got there. `SECURITY.md`
+shows how to create a role that passes.
 
 ### Names are data, too
 
@@ -1268,7 +1276,9 @@ On the way, each value gets the closest DuckDB type:
 | `date`, `timestamp` | text, ISO 8601 | `DATE`, `TIMESTAMP` |
 | `timestamptz` | text, converted to UTC | `TIMESTAMP` |
 | `bytea` (binary) | left out | |
-| anything else: `text`, `json`, arrays, `uuid`, ... | text | `VARCHAR`, cut at 10,000 characters |
+| Postgres's other types: `text`, `json`, arrays, `uuid`, ... | text | `VARCHAR`, cut at 10,000 characters |
+| a type that someone created: an enum, a composite type, ... | text, from the type's output function | `VARCHAR`, cut at 10,000 characters |
+| a domain (a type based on another type, with rules of its own) | like the type at the bottom of its chain of domains | that type's DuckDB type |
 
 Why do numbers travel as text? Because text keeps every digit, and DuckDB
 counts what it can't store. `NaN`, infinity and a date like
@@ -1298,6 +1308,117 @@ table that needs no checks. That is not one row of zeros: it is one row *per
 row of t*. Every fake table had a text column, which made the query an
 aggregate with one row. The fix adds `count(*)`, and a new unit test now
 covers it without a server.
+
+### A security review: what we missed
+
+Once the import was merged, we ran a security review: AI reviewers whose only
+job was to break it, each one given one area. A finding counted only if it
+could be shown on the test server. They found four kinds of holes, and each
+fix came with a test that fails on the old code.
+
+**1. A name is not an identity.** The import chose how to read a column by
+the name of its type: `bool` meant a boolean, `float8` a number. But anyone
+who may create objects in a schema can create an enum named `bool` there, or a
+composite type named `float8`. The first crashed the import with an internal
+error. The second slipped past the memory limit: the import thought the values
+were short numbers, and fetched 120 MB of text in one go. Now a type counts as
+Postgres's own only when it lives in `pg_catalog`, Postgres's own schema,
+where only a superuser can create one. Any other type is "custom", whatever
+its name.
+
+**2. A cast is code.** `value::text` looks harmless. But the owner of a type
+may decide what casting it to text does (`CREATE CAST ... WITH FUNCTION`), and
+that function runs inside our import, as our role. In the review, such a
+function read a table of salaries that its own author could not read, and the
+salaries landed in the snapshot. It also turned the time limit off, and put
+its own schema first in the `search_path`, so that the *next* table's `left()`
+called a fake one. Now a custom type is never cast. `concat(value)` writes it
+with the type's *output function*, the same text that `psql` shows, and output
+functions are C code that only a superuser can install. A cast between two of
+Postgres's own types can only come from a superuser, so those casts stay. And
+the settings are set again before every table, in case a view that you listed
+changes them.
+
+**3. "Prefer" protects nothing.** `sslmode=prefer` tries TLS, and carries on
+without it when that fails. The reviewer played someone on the network: a tiny
+fake server answered "no TLS here", asked for the password in clear text, and
+got it. The app had called such a connection `unverified` TLS. Now it says
+`off`, which is the truth.
+
+**4. A role is more than its own name.** The checks looked at the powers and
+rights of the login role only. But in Postgres a role can be a member of other
+roles, and `SET ROLE admin` turns a member into that role, superuser included.
+A superuser can also log in as itself and act as the reader
+(`options=-c role=reader`), and switch back at any time. And a role can change
+a table without the right to `INSERT` into it: it owns the table or its schema
+(an owner may `DROP` it), it may `UPDATE` one column, it may `DELETE` from one
+partition, or it has `TRIGGER`, which runs its code whenever someone else
+writes to the table. So the checks now cover every role that the login or the
+current role is a member of. Postgres stores rights in lists that SQL can read
+with `aclexplode()`, so the import reads the lists themselves. (How far those
+checks reach changed again in the second review.)
+
+The thread through all four: a check passes when it looks at the wrong thing.
+Check what Postgres guarantees (where a type lives, which roles a login can
+use, which rights the lists hold), not what something is called.
+
+### A second review: holes in the fixes
+
+Fixes are new code, and new code has bugs. So before the fixes went in, a
+second round of reviewers attacked the fixes themselves, and one more checked
+the tests. They found more.
+
+**1. There are too many paths to a table.** The first fix refused a role
+with a right on an imported table, or on one of its partitions, by walking
+down from the table. The reviewers walked around it. A right to `DELETE` from
+the *parent* table deletes the partition's rows too. A right to `UPDATE` a view
+writes into the table behind it, with the view owner's rights. A right to
+`DELETE` from `customers` deletes rows of `purchases`, when a foreign key says
+`ON DELETE CASCADE`. And the owner of an enum that a column uses may rename
+its values, or drop the type with `CASCADE`, which drops the column. Every
+fix for one path left the next path open. So we turned the question around.
+Not "may this role change these tables?", which asks us to list every path,
+but "may this role do anything but read, anywhere in the database?", which
+has a short answer for a role that only reads. Such a role owns nothing:
+`pg_shdepend`, Postgres's list of who owns what, has no entry for it. And it
+holds no right but reading: `aclexplode()` over every list of rights (tables,
+columns, schemas, the database, large objects) finds nothing else for it, for
+a role it is a member of, or for `PUBLIC`. Checking for what is *allowed*
+(an allowlist) is safer than listing what is forbidden (a denylist), because
+you can't forget a path that you never had to list.
+
+**2. Settings can change while you read.** Setting the settings again before
+every table protects the *next* table. But a view's code runs while *its own*
+rows are read, so it can change `DateStyle` in the middle, and the rest of its
+dates come out written another way. The same goes for a table's row-level
+security policies, whose code runs whenever another role reads the table. The
+import now reads its settings back after every table, and stops if they
+changed. A reviewer also changed `client_encoding`, the encoding of the text
+that Postgres sends: switched to Shift JIS, the bytes of Japanese text are no
+longer UTF-8, and psycopg reads them wrong or fails. And a role's own setting
+can ask for Shift JIS from the start. So UTF-8 is asked for twice now: in the
+connection string, which beats the role's own setting, and in the
+transaction. The import stops as soon as Postgres says it sends anything else.
+
+**3. A domain over a domain.** A domain is a type based on another type, with
+rules of its own, such as `CREATE DOMAIN price AS numeric(8,2)`. The import
+looked one step down, so a domain over `price` arrived as text instead of a
+number. Postgres lets domains stack, so the import now follows the chain to
+the bottom with a recursive query, at most 16 steps: like every loop in this
+project, it has a fixed bound (Power of Ten rule 2). A longer chain counts as
+a type that someone created, and arrives as text.
+
+**4. A test can pass for the wrong reason.** The test reviewer broke the code
+on purpose, as in the mutation testing above, and some tests still passed.
+The test for "owns the table" passed because another check refused the table
+first. The tests for `CREATEROLE`, `BYPASSRLS` and `REPLICATION` only ever saw
+a superuser, which hides every other power. Now each power has its own role
+in the tests, and each check has a test that fails without it: we broke the
+import in 19 ways, and every one of them failed a test.
+
+The thread through this round: when the paths to a problem are many, stop
+guarding paths, and check the one thing that every path needs. A role that
+may only read has nothing to walk down any of them.
 
 ### Try it
 
@@ -1342,6 +1463,25 @@ curl -X DELETE localhost:8000/postgres/snapshots
 5. **Find the bug again.** In `DataStore.stage_report`, remove `count(*), `
    and the `[1:]`. Which unit test fails? Then think about why the fake tables
    hid the bug until that test existed.
+6. **A cast that never runs.** On a test database, as a role that owns a type,
+   run `CREATE TYPE mood AS ENUM ('happy', 'sad');`, then
+   `CREATE FUNCTION mood_text(mood) RETURNS text LANGUAGE sql AS $$ SELECT 'the cast ran' $$;`
+   and `CREATE CAST (mood AS text) WITH FUNCTION mood_text(mood);`. What does
+   `SELECT 'happy'::mood::text` return? And `SELECT concat('happy'::mood)`?
+   Which one does the import use, and why?
+7. **Become someone else.** Run `CREATE ROLE boss NOLOGIN CREATEROLE;` and
+   `GRANT boss TO analyst;`, then import. What does the app say? As `analyst`
+   in `psql`, run `SET ROLE boss;`: what may `analyst` do now?
+8. **A path you didn't import.** Create `customers (id integer PRIMARY KEY)`
+   and `purchases (id integer, customer integer REFERENCES customers ON
+   DELETE CASCADE)`, grant `analyst` `SELECT` on `purchases` and `DELETE` on
+   `customers`, and import only `purchases`. What does the app say? Why would
+   a check that looks only at `purchases` miss it?
+9. **A setting that comes back.** Create a function that runs
+   `set_config('DateStyle', 'SQL, DMY', true)`, and a view that calls it, and
+   import the view. What does the app say? Now make the function set
+   `DateStyle` back before it returns. What happens, and why does
+   `SECURITY.md` still tell you to list only views whose code you trust?
 
 ### Words to know
 
@@ -1366,7 +1506,178 @@ curl -X DELETE localhost:8000/postgres/snapshots
   Postgres server.
 - **Mutation testing:** breaking the code on purpose to check that a test
   fails.
+- **Cast:** turning a value of one type into another, such as `'7'::integer`.
+  The owner of a type may define its casts with a function of their own.
+- **Output function:** the function that writes a value of a type as text.
+  Every type has one, and only a superuser can install a new one.
+- **Role membership, `SET ROLE`:** a role can be a member of another role. It
+  may then use that role's rights, or become it with `SET ROLE`.
+- **Security review:** reading code to break it, not to admire it. A finding
+  counts when it can be shown.
+- **Domain:** a type based on another type, with rules of its own, such as
+  `CREATE DOMAIN price AS numeric(8,2) CHECK (VALUE >= 0)`.
+- **Access control list (ACL):** the list of rights on an object, such as
+  `{analyst=r/admin}` (`analyst` may read, granted by `admin`).
+  `aclexplode()` turns it into rows.
+- **Row-level security policy:** SQL that decides which rows a role may see.
+  It runs whenever a role other than the table's owner reads the table.
+- **Client encoding:** how Postgres writes the text that it sends, such as
+  UTF-8 or Shift JIS.
+- **Allowlist, denylist:** checking for what is allowed, or for what is
+  forbidden. An allowlist can't forget a case.
 
 ---
 
-*Next: Lesson 5, part 2. Importing from Postgres in the web UI.*
+## Part 2: Importing from Postgres in the web UI
+
+### What we built
+
+The dataset panel has a **Postgres** section now. It shows how the connection
+is protected, which tables are imported, and when the last import ran. Its
+**Import** button imports the tables (it says **Refresh** once there are
+snapshots), and **Remove snapshots** removes them. In the list, each snapshot
+carries a small "Postgres" badge, and its details show its note: which table,
+when, and what changed on the way.
+
+| File | Job |
+|---|---|
+| `frontend/src/lib/api.ts` | Three new calls: `getPostgresStatus`, `importPostgres` and `removeSnapshots`, and the checks of their answers |
+| `frontend/src/app/api/postgres/` | Three routes that pass the calls on to the API |
+| `frontend/src/hooks/usePostgres.ts` | The section's state: the settings, what runs now, and what the last action did |
+| `frontend/src/components/PostgresSection.tsx` | The section itself |
+| `frontend/src/hooks/useDatasets.ts` | `refresh()`: load the list again after an import or a removal |
+
+### The page never names a table
+
+The import request has no body at all. Which database, and which tables, come
+only from the API's own settings: `POSTGRES_URL` and `POSTGRES_TABLES`. If the
+page could send a table name or a URL, anyone who can use the page (or trick
+your browser into sending a request) could choose what to read. With no body,
+there is nothing to choose. The page shows the settings, but never the URL:
+`GET /postgres` sends the TLS mode and the table names, never the host, the
+user or the password.
+
+### Three new routes, the same guards
+
+Each new route uses the checks from Lesson 4: `checkRead` for `GET` (the host
+name, against DNS rebinding), and `checkWrite` for `POST` and `DELETE` (the
+host name and the origin, against requests from other websites). A route test
+sends each one as another website would, and expects 403 or 421.
+
+The **HTTP method** says what a request does. `GET` only reads, so a browser
+may send it again, or early (a prefetch). `POST` does something, such as an
+import. `DELETE` removes something. That is why reading the settings is a
+`GET`, and why the API's `BrowserCheck` refuses every method but `GET` and
+`HEAD` from another website.
+
+### One thing at a time
+
+`usePostgres` keeps `busy`: `"importing"`, `"removing"` or `null`. While one
+runs, both buttons are disabled. The API refuses a second import too (409), so
+two browser tabs can't run two imports at once.
+
+### A sentence that a screen reader reads
+
+The line under the buttons says what is going on: "Importing… This can take a
+few minutes.", then "Imported 2 tables." It is a **live region**
+(`aria-live="polite"`): a screen reader reads each new sentence in it, as soon
+as the user pauses. The element has to be on the page *before* its sentence
+arrives, because a live region that appears together with its text is often
+not read at all. So it is always there, empty while there is nothing to say,
+and its style makes it take no room then. An error after a click is an
+**alert** (`role="alert"`), which a screen reader reads at once.
+
+One error is not an alert: when the settings can't be loaded. The whole
+server is most likely down then, and the rest of the page says so already. One
+alert is enough.
+
+### After an import: the newest answer wins, again
+
+Lesson 4 numbered the requests, so that a slow answer to an old click can't
+replace the answer to a newer one. An import adds a new case: you open
+`pg_orders`, then import. The details on the screen show the old rows. So
+after an import or a removal, `refresh()` in `useDatasets.ts`:
+
+1. closes an open snapshot (an open CSV file stays open: an import never
+   changes it);
+2. forgets a click on a snapshot whose answer hasn't arrived yet: it takes a
+   new number, so that answer is ignored when it comes;
+3. loads the list of names again.
+
+### Words on the screen that say what they mean
+
+- **TLS.** "TLS, certificate checked" is safe on any network. "TLS, but the
+  certificate isn't checked" and "No TLS: the connection isn't encrypted" get
+  a warning box: the first one lets anyone on the way pretend to be your
+  database, the second one lets them read everything too.
+- **The last import.** The API remembers its imports only while it runs, but
+  the snapshots stay in DuckDB's file. So when there is none, the page says
+  "No import since the server started", and not "Not imported yet". A
+  screenshot caught this: after a restart, the page said "Not imported yet"
+  right above a Refresh button.
+- **The badge.** A screen reader reads a button's text as its name: here,
+  "pg_orders Postgres". Without the space before the badge, it would read
+  "pg_ordersPostgres", so the code adds one.
+
+### Testing it
+
+- **The calls** (`api.test.ts`): each call sends the right method to the
+  right address, and every answer in the wrong shape is refused.
+- **The routes** (`routes.test.ts`): each one passes its call on, and refuses
+  other websites and other host names.
+- **The section** (`PostgresSection.test.tsx`): the whole app, with a fake
+  server (`serve()` in `src/test/fakes.ts`). `later()` holds an answer back
+  until the test sends it, so the test can see "Importing…" first, or answer
+  an old click after an import.
+- **Breaking the code on purpose**, as in part 1: without the line that closes
+  an open snapshot, two tests fail; without the call that loads the list
+  again, five fail.
+- **The browser tests** (`e2e/postgres.spec.ts`): the fake API imports one
+  table, `pg_orders`, and axe checks the warning box in light and dark mode.
+  All browser tests share one fake API, and run at the same time on a desktop
+  and a phone screen. So the test accepts either label, Import or Refresh:
+  another test may have imported already. For the same reason no browser test
+  removes the snapshots: it could take the snapshot away from another test
+  while that one looks at it. The section's tests cover removal instead.
+
+### Try it
+
+With your own database, set `POSTGRES_URL` (and `POSTGRES_TABLES`) in `.env`,
+start the app with `make up`, open http://localhost:3000, and click
+**Import**. Then click a snapshot to read its note, and ask a question about
+it.
+
+Without a database, the browser tests show the whole flow:
+
+```bash
+cd frontend && npm run build && npm run test:e2e -- e2e/postgres.spec.ts --headed
+```
+
+### Exercises
+
+1. **Ask for less safety.** Add `?sslmode=require` to `POSTGRES_URL` and
+   reload the page. What does the section say, and why is it in a warning box?
+2. **Send a table name anyway.** Open the browser's developer tools and run
+   `fetch("/api/postgres/import", {method: "POST", body: '{"tables": ["secrets"]}'})`
+   in the console. Which tables did the API import? Read
+   `frontend/src/app/api/postgres/import/route.ts`: where did the body go?
+3. **Break the refresh.** In `useDatasets.ts`, remove the line
+   `closeSnapshot(opens, clicked, setSelected);` and run `npm test`. Which
+   tests fail, and what would a user see?
+4. **Listen to it.** Turn on a screen reader (VoiceOver on macOS: Cmd+F5;
+   Narrator on Windows: Ctrl+Win+Enter), click Import, and listen. Then change
+   `aria-live="polite"` to `aria-live="off"`, and listen again.
+
+### Words to know
+
+- **HTTP method:** what a request does: `GET` reads, `POST` does something,
+  `DELETE` removes something.
+- **Live region:** a part of the page that a screen reader reads again when it
+  changes.
+- **Alert:** a live region that a screen reader reads at once, interrupting.
+- **Accessible name:** what a screen reader calls an element. For a button,
+  its text.
+
+---
+
+*Next: Lesson 5, part 3. An evaluation set: does the agent get the answers right?*
