@@ -316,8 +316,8 @@ file is the source of truth; this list is only a summary.
   you expect from Claude (tool calls, then a final answer), pass the fake client
   to the agent, and check what the agent did. Tests stay free and fast, and they
   give the same result on every run. No API key is needed.
-- **Keep coverage at 95% or more.** `make test` measures branch coverage of `app`
-  and `tools`, and fails below 95%. The report lists the lines and branches that
+- **Keep coverage at 95% or more.** `make test` measures branch coverage of `app`,
+  `evals` and `tools`, and fails below 95%. The report lists the lines and branches that
   no test reached. Add tests for them; do not lower the bar.
 - **Test failure paths, not just happy paths.** Many bugs hide in error handling.
   For example, test SQL the guard must refuse, Python the sandbox must block, a
@@ -325,11 +325,18 @@ file is the source of truth; this list is only a summary.
   and every limit, such as too many steps or too many rows.
 - **Warnings are errors.** If your change makes Python or a library print a
   warning, such as a `DeprecationWarning`, the test run fails. Fix the cause.
-- **Tests are type-checked too.** mypy and basedpyright also check `tests/`, so
-  annotate test functions and fixtures, for example
+- **Tests are type-checked too.** mypy and basedpyright also check `tests/` and
+  `evals/`, so annotate test functions and fixtures, for example
   `def test_health(client: TestClient) -> None:`.
 - **Keep tests independent.** Give each test its own in-memory `DataStore`, as
   the existing fixtures do, so that no test can affect another.
+- **Measure the answers when you change the agent.** The tests check our code,
+  not the model's answers. When you change the system prompt, a tool, a
+  guardrail or the model, run the evaluation before and after the change, each
+  into its own file (`make evaluate EVAL_OUTPUT=../artifacts/before.json`, then
+  `EVAL_OUTPUT=../artifacts/after.json`), and compare the reports. It asks the
+  real model, so it needs an API key and spends tokens. See
+  [backend/evals/README.md](backend/evals/README.md).
 
 While you work, run one test file, or only the tests whose names contain a word:
 
