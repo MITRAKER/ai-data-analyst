@@ -131,10 +131,6 @@ FALL_NOUN: Final = (
 )
 # Fall words that are nouns as often as verbs: "a drop", "the price cut".
 NOUN_FALL: Final = r"drops?|declines?|decreases?|dips?|slides?|slumps?|cuts?|falls?|plunges?"
-# Fall verbs that can't be nouns. The first word after one is its object, even
-# a word that ends like a verb ("reduced reported revenue by $5"); after a
-# fall word that may be a noun it is a verb ("the price cut raised sales by 5").
-CLEAR_FALL_VERB: Final = rf"(?!(?:{NOUN_FALL})\b)(?:{FALL_VERB})"
 # Fall verbs in the past tense, and "down", which come after their subject and
 # so may follow a word such as "in": "Revenue in South fell 5%".
 FALL_PAST: Final = re.compile(
@@ -151,12 +147,28 @@ FALL_ACTION: Final = re.compile(rf"{FALL_VERB}|[a-z]+ed", re.IGNORECASE)
 AMBIGUOUS_FALL: Final = re.compile(NOUN_FALL, re.IGNORECASE)
 # Comparisons state a fall right after an amount ("$5 lower") or with "by" ("lower by $5").
 COMPARISON: Final = r"lower|less|fewer|smaller|behind|short|below|under|worse"
-# Words in -ed that are adjectives after "negative": "negative adjusted EBITDA".
+# Words in -ed that are adjectives, not verbs: "negative adjusted EBITDA",
+# "reduced fixed costs by $5".
 ED_ADJECTIVE: Final = (
     r"adjusted|annuali[sz]ed|reported|reali[sz]ed|unreali[sz]ed|projected|estimated|implied|"
     r"weighted|blended|combined|consolidated|normali[sz]ed|restated|audited|unaudited|"
-    r"expected|forecasted|budgeted"
+    r"expected|forecasted|budgeted|fixed|related|associated|allocated|accrued|deferred"
 )
+# Words in -ing that name a thing, not an action: "reduced shipping costs by $5",
+# "cut operating expenses by $5", "costs in existing stores".
+ING_NOUN: Final = (
+    r"operating|shipping|marketing|selling|advertising|existing|outstanding|remaining|"
+    r"pending|recurring|ongoing|incoming|outgoing|underlying|spending|pricing|discounting|"
+    r"funding|financing|lending|borrowing|banking|accounting|billing|hiring|staffing|"
+    r"training|onboarding|consulting|engineering|manufacturing|processing|packaging|"
+    r"housing|building|clothing|catering|lodging|parking|printing|licensing|ordering|"
+    r"purchasing|sourcing|warehousing"
+)
+# A word that ends like a verb and is none of those. In the object of a fall
+# verb it is a verb, which takes the "by" itself: "Price cuts widened margins by
+# 5%", "We cut costs widening margins by 5%". Only lower case: "Clothing" and
+# "Spring" are names.
+VERB_FORM: Final = rf"(?!(?:{ED_ADJECTIVE}|{ING_NOUN})\b)(?-i:[a-z]+(?:ed|ing))"
 # "negative growth", "a negative change": at most two words that say what was
 # negative, but no word that joins or a verb ("negative but rose by 5%",
 # "negative, then recovered by 5%"), though an adjective in -ed may be one
@@ -175,7 +187,7 @@ RISE_TERM: Final = (
     rf"improv(?:e|es|ed|ing|ements?)|expand(?:s|ed|ing)?|expansion|recover(?:s|ed|ing|y)?|"
     rf"rall(?:y|ies|ied|ying)|advanc(?:e|es|ed|ing)|lift(?:s|ed|ing)?|bump(?:s|ed|ing)?|"
     rf"recoup(?:s|ed|ing)?|claw(?:s|ed|ing)?{SPACE}++back|up(?:tick|turn|swing)s?|positive|"
-    rf"rais(?:e|es|ed|ing)"
+    rf"rais(?:e|es|ed|ing)|hik(?:e|es|ed|ing)|uplift(?:s|ed|ing)?|inflation(?!-)|markups?"
 )
 # Comparisons that say that an amount is higher when they take it with "by":
 # "higher by $5", "ahead by $5". Elsewhere they give a rank ("ahead of East") or
@@ -194,6 +206,10 @@ NEUTRAL_VERB: Final = (
     r"chang(?:e|es|ed|ing)|mov(?:e|es|ed|ing)|shift(?:s|ed|ing)?|differ(?:s|ed|ing)?|"
     r"var(?:y|ies|ied|ying)|sw(?:ing|ings|ung|inging)|offset(?:s|ting)?"
 )
+# A word in "-ly" that says how: "fell sharply". Not one before "of", which
+# names a thing ("Despite losses, a rally of 5% lifted the year"), or one with
+# a capital, which is a name ("Germany posted losses, Italy $5").
+ADVERB: Final = rf"(?-i:[a-z]+ly)(?!{SPACE}++of\b)"
 # Small words between a fall word and its amount: "fell by about $5", "a
 # decline of $5", "the drop was $5", "fell the most, at $5", "declined too, by $5".
 FILLER: Final = (
@@ -201,37 +217,85 @@ FILLER: Final = (
     rf"just|some|over|under|more|than|a|an|another|further|the|most|least|total|short|"
     rf"worth|totall?(?:ed|ing)|amount(?:s|ed|ing)?{SPACE}++to|c(?:ame|omes?|oming){SPACE}++to|"
     rf"close{SPACE}++to|reach(?:ed|ing)|st(?:ood|ands?|anding){SPACE}++at|too|also|"
-    rf"as{SPACE}++well|less|smaller|amounts?|given|applied|impact|[a-z]+ly"
+    rf"as{SPACE}++well|less|smaller|amounts?|given|applied|impact|{ADVERB}"
 )
 # Words that are verbs as often as nouns ("North leads by $5", "win rate",
 # "lead times"). They are verbs after a word or before "by".
 LEAD_NOUN: Final = r"lead|leads|win|wins|add|adds"
+# Not right after a word such as "the" or "South's", which makes the next word
+# a noun: "reduced the lead times by 5%", "The decline spurs sales by 5%".
+# ("this" may be a subject too: "This reduced revenue by $5".)
+UNDETERMINED: Final = (
+    r"(?<!\bthe )(?<!\ba )(?<!\ban )(?<!\bits )(?<!\bour )(?<!\btheir )(?<!\bhis )"
+    r"(?<!\bher )(?<!\byour )(?<!\bmy )(?<!'s )(?<!\u2019s )"
+)
+# One of those after a word, which makes it a verb ("Costs fell as West leads by
+# 5%"), unless the word is one such as "the" or "this" ("reduced the lead times
+# by 5%", "cut this lead time by 5%").
+LEAD_AFTER_WORD: Final = rf"{UNDETERMINED}(?<!\bthis )(?<!\bthese )(?<!\bthose )(?-i:{LEAD_NOUN})\b"
 # Words in "out-" that are nouns: "outlet", "outdoor", "output".
 OUT_NOUN: Final = (
     r"(?:let|door|look|put|come|reach|bound|side|lier|age|flow|fit|lay|line|post|set|"
     r"skirt|patient|erwear|field|sider|ward|law|break|burst|cast|fall|cry|rage|right)s?"
 )
-# Verbs that say that an amount is ahead of another or added: "North leading
-# by $5", "North outsold West by $5", "North outgrew it by $5".
-LEAD_VERB: Final = (
-    r"leading|led|beat(?:s|en|ing)?|w(?:inning|on)|add(?:ed|ing)|exceed(?:s|ed|ing)?|"
-    rf"surpass(?:es|ed|ing)?|out(?!{OUT_NOUN}\b)[a-z]{{3,}}"
+# Verbs that say that an amount is ahead of another: "North beat West by $5",
+# "North outsold West by $5", "North outgrew it by $5". (Their forms in "-ed"
+# and "-ing", such as "led", "leading" and "added", are verbs anyway.)
+LEAD_VERB: Final = rf"beat(?:s|en)?|won|exceeds?|surpass(?:es)?|out(?!{OUT_NOUN}\b)[a-z]{{3,}}"
+# Verbs in the present tense that would read as plural nouns: "The price cut
+# helps sales by 5%", "The drop in North tops South by 5%".
+PRESENT_VERB: Final = (
+    r"helps|spurs|fuels|aids|enables|allows|lets|causes|widens|deepens|extends|protects|"
+    r"strengthens|accelerates|broadens|doubles|triples|generates|delivers|creates|tops|"
+    r"edges|drives|pushes|keeps|puts|holds|brings|takes|sends|pulls|leaves|gives|gets|"
+    r"earns|saves|supports|bolsters|propels|overtakes|secures|captures|attracts|retains|"
+    r"restores|compensates|cushions|contributes|represents|reflects|suggests|indicates|"
+    r"implies|explains|translates|produces|pays|invests|sells|stretches|sustains|"
+    r"maintains|preserves|provides|needs|requires|sees"
 )
-# Words that may be verbs. They count only in lower case, since a word that
-# starts with a capital inside a sentence is a name: "Clothing", "United States".
-GUESSED_VERB: Final = (
-    rf"(?-i:{LEAD_VERB}|made|makes|got|saw|went|came|took|gave|[a-z]+ed|[a-z]+ing)"
+# Such verbs without "-s" that are seldom nouns. They can't stand in a phrase or
+# after the first word of a fall verb's object: "Price drops in North help sales
+# by 5%".
+PLAIN_VERB: Final = (
+    r"help|spur|enable|allow|let|widen|deepen|extend|protect|strengthen|accelerate|"
+    r"broaden|generate|deliver|create|keep|bring|send|give|get|earn|save|bolster|propel|"
+    r"overtake|attract|retain|restore|compensate|contribute|represent|reflect|suggest|"
+    r"indicate|imply|explain|translate|sustain|maintain|preserve|provide"
 )
-# Words that are or may be verbs, or that say which way an amount went, and so
-# make a clause their own. (A fall word before an amount is read on its own.)
-VERB_WORD: Final = (
-    rf"{RISE_WORD}|{NEUTRAL_VERB}|was|were|is|are|be|been|had|has|have|{GUESSED_VERB}"
+# Those and the ones that are as often nouns ("fuel costs", "support costs", "the
+# take rate"), which can't follow a fall word in "-s": "Price cuts help sales by
+# 5%", "Price cuts fuel growth by 5%".
+BASE_VERB: Final = (
+    rf"{PLAIN_VERB}|cause|double|triple|top|edge|drive|push|pull|hold|take|leave|fuel|aid|"
+    r"support|secure|capture|cushion|produce"
 )
 # Verbs that put an amount somewhere: "left revenue at $5", "left Q4 revenue
 # above Q3 by $5".
 PLACING: Final = (
     r"leaving|left|putting|put|keeping|kept|holding|held|setting|set|placing|bringing|"
     r"brought|taking|took|taken|sending|sent|driving|drove|driven|pushing|pulling"
+)
+# Verbs in the past tense that don't end in "-ed": "Profit fell after marketing
+# overspent its budget by 12%". ("sold", "spent" and "built" are left out: "units
+# sold".)
+IRREGULAR_VERB: Final = (
+    r"struck|stricken|caught|beaten|shaken|underwent|undergone|withheld|"
+    r"over(?:spent|ran|run|shot|took|taken|paid|sold|did|done|drew|drawn|bought|built|grew|"
+    r"grown|came|threw|thrown)"
+)
+# Words that may be verbs. They count only in lower case, since a word that
+# starts with a capital inside a sentence is a name: "Clothing", "United States".
+# "hit" and "hurt" are among them ("Sales fell by 3%, hit by a 5% price hike"),
+# though they don't end a fall verb's object, since they say that it fell too:
+# "Price cuts hurt sales by 5%".
+GUESSED_VERB: Final = (
+    rf"(?-i:{LEAD_VERB}|made|makes|got|saw|went|came|gave|{PRESENT_VERB}|{PLACING}|"
+    rf"{IRREGULAR_VERB}|hit|hurt|[a-z]+ed|[a-z]+ing)"
+)
+# Words that are or may be verbs, or that say which way an amount went, and so
+# make a clause their own. (A fall word before an amount is read on its own.)
+VERB_WORD: Final = (
+    rf"{RISE_WORD}|{NEUTRAL_VERB}|was|were|is|are|be|been|had|has|have|{GUESSED_VERB}"
 )
 # Words that can't stand in a phrase: a word that joins or starts another
 # phrase, and a fall verb in the past tense.
@@ -241,19 +305,29 @@ PHRASE_STOP: Final = (
 )
 # A word in a phrase that names a place or a period, such as "South" or "Q3":
 # not a verb, which would make the amount its own, such as "shrank" in "losses
-# in South shrank by $5" or "leaving" in "the drop in South leaving revenue at $5".
-PHRASE_WORD: Final = rf"(?!(?:{PHRASE_STOP}|{VERB_WORD}|(?-i:{PLACING}))\b)[a-z][\w'&-]*"
+# in South shrank by $5", "leaving" in "the drop in South leaving revenue at
+# $5" or "leads" in "the decline in North leads by 5%". A verb in the present
+# tense before "was" is a plural ("the decline in hard drives was $5"), and a
+# word joined to the next by a hyphen is part of a name ("in-store").
+PHRASE_WORD: Final = (
+    rf"(?:(?-i:{PRESENT_VERB})(?={SPACE}++(?:was|were|is|are)\b)|"
+    rf"(?!(?:{PHRASE_STOP}|{VERB_WORD}|(?-i:{PLAIN_VERB}))\b(?!-)|{LEAD_AFTER_WORD})"
+    r"[a-z][\w'&-]*)"
+)
 # The first word of a phrase, right after "in", may end like a verb: "the decline
 # in existing stores", "the decline in discounted sales".
-PHRASE_FIRST: Final = rf"(?!(?:{PHRASE_STOP})\b)[a-z][\w'&-]*"
+PHRASE_FIRST: Final = rf"(?!(?:{PHRASE_STOP})\b(?!-))[a-z][\w'&-]*"
 # A phrase between a fall word and its amount that names a place or a period:
 # "the decline in South was $5", "the drop from Q3 to Q4 was $5", "the
-# decrease between Q3 and Q4, $5", "the decline versus Q3 was $5". It never
-# ends right before an amount, so that "fell from Q3 to $5" names a level and
-# "losses versus a $5 profit" no fall. (A search that ends at the amount sees
-# the amount's place as the end of the text.)
+# decrease between Q3 and Q4, $5", "the decline versus Q3 was $5". A word
+# follows "in", or a month or a date that the guard has set aside, which leaves
+# two spaces ("the decline in 2025-06, at $5"), so that "Sales dropped in at $5"
+# names a level. It never ends right before an amount, so that "fell from Q3 to
+# $5" names a level and "losses versus a $5 profit" no fall. (A search that ends
+# at the amount sees the amount's place as the end of the text.)
 PHRASE: Final = (
-    rf"(?:(?:in|for|across|among)(?:{SPACE}++{PHRASE_FIRST}(?:{SPACE}++{PHRASE_WORD}){{0,2}})?|"
+    rf"(?:(?:in|for|across|among)"
+    rf"(?:{SPACE}++{PHRASE_FIRST}(?:{SPACE}++{PHRASE_WORD}){{0,2}}|(?={SPACE}{SPACE}))|"
     rf"(?:versus|vs)(?:{SPACE}++{PHRASE_WORD}){{1,3}}|"
     rf"from(?:{SPACE}++{PHRASE_WORD}){{0,2}}{SPACE}++to(?:{SPACE}++{PHRASE_WORD}){{0,2}}|"
     rf"between(?:{SPACE}++{PHRASE_WORD}){{0,2}}{SPACE}++and(?:{SPACE}++{PHRASE_WORD}){{0,2}})"
@@ -274,24 +348,66 @@ FALL_BEFORE: Final = re.compile(
     rf"(?:{SPACE}*+[:(=,~|\u2014\u2013-]|{SPACE}++(?:{FILLER}|{PHRASE})\b){{0,5}}+{RESTATED}",
     re.IGNORECASE,
 )
-# Words that end the object of a fall verb: "by", a word that joins, or a verb,
-# which takes the "by" itself ("the Q3 dip left Q4 revenue above Q3 by $5").
+# Words that start a clause of its own, whose verb the guard may not know: "Costs
+# fell as West tops North by 5%", "South ($5), because North tops West by $3",
+# "Costs fell so West tops North by 5%". "as well as" and "such as" only join,
+# and "so far", "so much", "as expected", "as usual" and "once again" name no
+# clause.
+CLAUSE_WORD: Final = (
+    rf"(?<!\bsuch )(?<!\bwell )as(?!{SPACE}++(?:well|expected|usual)\b)|because|although|"
+    rf"though|if|unless|so(?!{SPACE}++(?:far|much)\b)|"
+    rf"once(?!{SPACE}++(?:again|more)\b)|when|whenever|whereas|while|whilst|who|whom|whose|where"
+)
+# "to" before a verb, which names a purpose with a "by" of its own: "We cut costs
+# to widen margins by 5%", "Prices fell for sales to grow by 5%". Before "the",
+# a number, a name, a time or a plural it names whom or what: "reduced sales to
+# retailers by $5", "decreased from Q3 to Q4 by $5", "reduced sales to this
+# region by $5", "reduced sales to wholesale customers by $5". (A word that ends
+# in one "-s" after "to", such as "retailers", "this" or "its", is no verb, since
+# a verb there has no "-s"; "to focus" and "to address" end in "-us" and "-ss".)
+TO_VERB: Final = (
+    rf"to(?={SPACE}++(?!(?:the|a|an|their|our|her|your|my|that|these|those|"
+    r"them|us|each|every|all|both|one|last|next|prior|previous|current|same|other|"
+    r"another|date|day|week|month|quarter|year|period|new|large|small|major|online|"
+    r"local|domestic|international|regional|national|global|loyal|wholesale|retail|"
+    rf"independent|corporate|key|repeat|first|high|low|{ED_ADJECTIVE}|"
+    rf"{ING_NOUN})\b|(?-i:[a-z][\w'&-]*?)(?<![su])s\b)(?-i:[a-z]))"
+)
+# Words that end the object of a fall verb: "by", a word that joins or starts a
+# clause, "more" (but not "once more"), "ahead" or "above" (but not "above
+# $500"), a word such as "after" or "until" that may start a clause ("Unit sales
+# fell after we adjusted prices upward by 5%", though "up until June" names a
+# time, unless three words follow it), a subject such as "we", or a verb, which
+# takes the "by" itself ("the Q3 dip left Q4 revenue above Q3 by $5", "cut
+# prices selling more units by 5%", "We cut costs which helps margins by 5%",
+# "Costs dropped so West could top North by 5%", "Sales dropped ahead of plan by
+# 5%", "Profit fell as marketing overspent its budget by 12%").
 OBJECT_STOP: Final = (
-    rf"by|and|but|or|nor|while|whereas|than|being|{RISE_WORD}|"
-    rf"{NEUTRAL_VERB}|was|were|is|are|be|been|had|has|have|"
-    rf"(?-i:{LEAD_VERB}|made|makes|got|saw|went|came|took|gave|{PLACING})"
+    rf"by|and|but|yet(?!{SPACE}++again\b)|or|nor|than|being|(?<!\bonce )more|after|before|"
+    rf"since|despite|"
+    rf"(?<!\bup )(?:until|till)|(?:until|till)(?=(?:{SPACE}++[\w'&-]+){{3}})|we|they|he|she|"
+    rf"(?:ahead|above)(?!{SPACE}++(?:{CURRENCY}{SPACE}?)?[-+]?\.?\d)|"
+    rf"{CLAUSE_WORD}|which|that|{TO_VERB}|{RISE_WORD}|{NEUTRAL_VERB}|"
+    r"was|were|is|are|be|been|had|has|have|"
+    rf"(?-i:{LEAD_VERB}|made|makes|got|saw|went|came|took|gave|{PLACING}|{PRESENT_VERB}|"
+    rf"{IRREGULAR_VERB}|can|could|will|would|shall|should|may|might|must)"
 )
 # A fall verb, its object and "by" before an amount: "decreased from Q3 to Q4 by
 # $5", "reduced gross sales of $9 by $5", "trails West by $5", "reduced shipping
 # costs by $5". A verb among them governs the "by" itself, and the fall word is
 # then a noun: "changed by $5", "the decline was offset by $5", "the price cut
-# raised unit sales by 1,200". A word in -ed is such a verb, and so is a word in
-# -ing right after a fall word that may be a noun, but the word right after a
-# fall verb that can't be one is its object ("reduced reported revenue by $5").
+# raised unit sales by 1,200", "We cut costs widening margins by 5%", "Costs
+# fell as West leads by 5%". So is a fall word after "the", or one in "-s" that
+# may be a plural before a verb: "The decline spurs sales by 5%", "Price cuts
+# help sales by 5%", but "Management reduces support costs by 12%" and "Central
+# trails top-selling West by $5".
 FALL_BY: Final = re.compile(
-    rf"(?P<word>\b(?!{NAMED_FALL})(?:(?P<clear>{CLEAR_FALL_VERB})|{FALL_VERB})\b)"
-    rf"{SPACE}++(?!(?:{OBJECT_STOP})\b)(?(clear)|(?!(?-i:[a-z]+(?:ed|ing))\b))(?:{AMOUNT}|[\w'&-]+)"
-    rf"(?:{SPACE}++(?!(?:{OBJECT_STOP}|(?-i:[a-z]+ed))\b)(?:{AMOUNT}|[\w'&-]+)){{0,4}}+{SPACE}++by"
+    rf"(?P<word>\b(?!{NAMED_FALL}){UNDETERMINED}(?:{FALL_VERB})\b)"
+    rf"(?!(?<=s)(?<!reduces)(?<!lowers){SPACE}++(?-i:{BASE_VERB})\b(?!-))"
+    rf"{SPACE}++(?!(?:{OBJECT_STOP}|{VERB_FORM})\b)(?:{AMOUNT}|[\w'&-]+)"
+    rf"(?:{SPACE}++(?!(?:{OBJECT_STOP}|{VERB_FORM}|(?-i:{PLAIN_VERB}))\b|{LEAD_AFTER_WORD})"
+    rf"(?:{AMOUNT}|[\w'&-]+)){{0,4}}+"
+    rf"{SPACE}++by"
     rf"(?:{SPACE}++(?:{FILLER})\b){{0,3}}{RESTATED}",
     re.IGNORECASE,
 )
@@ -330,10 +446,11 @@ FALL_AFTER: Final = re.compile(
 # higher", "$3 more than usual", "$3 up on Q3"), or a rise noun after at most
 # two other words ("a $3 increase", "$3 of growth"). It makes the amount no
 # fall, whatever comes before it ("losses were $5 higher", "Decrease: South
-# $5, North $3 higher"), except that "more" after a fall verb's amount says
-# that it fell further ("fell by $5 more than North"), and a rise word after
-# "in" or "of" names what fell ("fell 5% in the growth rate"), and "ahead of" a
-# time ("fell 8% ahead of the holidays", but "North $5 ahead of plan").
+# $5, North $3 higher"), except that after a fall verb in the same clause
+# "more" says that it fell further ("fell by $5 more than North"), a rise word
+# after "in" or "of" names what fell ("fell 5% in the growth rate"), and "ahead
+# of" a time ("fell 8% ahead of the holidays", but "North $5 ahead of plan" and
+# "eased in December, roughly 8% ahead of plan").
 RISE_AFTER: Final = re.compile(
     rf"{AFTER_AMOUNT}(?:(?P<ahead>ahead{SPACE}++of)|{RISE_COMPARISON}|(?P<more>more)|"
     rf"up(?!{SPACE}++(?:to|from|until|till)\b)|{AFTER_WORDS}"
@@ -352,13 +469,17 @@ ELIDED: Final = re.compile(
     rf"(?P<words>(?:[\w'&.-]+{SPACE}++){{0,3}})by(?:{SPACE}++(?:{FILLER})\b){{0,3}}{RESTATED}",
     re.IGNORECASE,
 )
-# A verb in a clause that would leave out its own: a verb word, a comparison
-# ("and above plan by $3", but not "and higher-end models by $3"), or a word
-# such as "leads" after a word or before "by" ("and North leads by $3", "and
-# leads by $3", but not "and win rate by 3").
+# A verb in a clause that would leave out its own: a verb word ("driven by a 5%
+# tariff", "hit by a 5% price hike"), a comparison ("and above plan by $3", but
+# not "and higher-end models by $3"), "leads", "wins" or "adds", "lead", "win"
+# or "add" after a word, before "by", or before a name or a word such as "the"
+# ("and North leads by $3", "and leads West by $3", "and lead by $3", "and lead
+# West by $3", but not "and win rate by 3"), or a word that starts a clause ("as
+# North tops by $3").
 VERB: Final = re.compile(
-    rf"\b(?:{VERB_WORD})\b|(?-i:(?<!-)\b(?:{RISE_COMPARISON})\b(?!-))|"
-    rf"(?<=\S){SPACE}++(?-i:{LEAD_NOUN})\b|\b(?-i:{LEAD_NOUN}){SPACE}++by\b",
+    rf"\b(?:{VERB_WORD}|{CLAUSE_WORD}|which)\b|(?-i:(?<!-)\b(?:{RISE_COMPARISON})\b(?!-))|"
+    rf"(?<=\S){SPACE}++(?-i:{LEAD_NOUN})\b|\b(?-i:{LEAD_NOUN}){SPACE}++(?:by\b|(?-i:[A-Z])|"
+    r"(?:the|a|an|its|their|our|it|them|us|all|both|each|every)\b)|\b(?-i:leads|wins|adds)\b",
     re.IGNORECASE,
 )
 # "by" and the small words between it and an amount: "by about $5".
@@ -366,14 +487,19 @@ BY_BEFORE: Final = re.compile(
     rf"\bby(?:{SPACE}++(?:{FILLER})\b){{0,3}}{SPACE}*+(?:{CURRENCY}{SPACE}?)?$", re.IGNORECASE
 )
 # Words just before a fall word or an amount that say the fall isn't the
-# amount's: a negation ("didn't fall by $5", "not a $5 drop", "a non-loss of
-# $5", "anything but negative", "far from a $5 drop", but not "far from the $20
-# drop in Q3"), or a rise that makes the fall one of two ways
-# ("gain or loss: $5", "increase/decrease: $5", "higher or lower by $5").
+# amount's: a negation, perhaps with two words after it, though not "and" or
+# "but" ("didn't fall by $5", "not a $5 drop", "did not see a $5 drop", "avoided
+# a $5 drop", "instead of a $5 drop", "a non-loss of $5", "anything but
+# negative", "far from the $5 decline many expected", but "did not rise but fell
+# 5%"), or a rise that makes the fall one of two ways ("gain or loss: $5",
+# "increase/decrease: $5", "higher or lower by $5").
 NEGATED: Final = re.compile(
-    rf"(?:\b(?:not|never|no|non-?|neither|nor|without|anything{SPACE}++but|"
-    rf"far{SPACE}++from(?!{SPACE}++(?:the|its|their)\b))|"
-    rf"n't|\b(?:{RISE_WORD}|{RISE_COMPARISON})(?:{SPACE}*+/|{SPACE}++(?:or|and)\b))"
+    rf"(?:(?:\b(?:not|never|no|neither|nor|without|instead{SPACE}++of|rather{SPACE}++than|"
+    rf"anything{SPACE}++but|far{SPACE}++from|avoid(?:s|ed|ing)?|avert(?:s|ed|ing)?|"
+    rf"prevent(?:s|ed|ing)?|escap(?:e|es|ed|ing)|spar(?:e|es|ed|ing)|dodg(?:e|es|ed|ing)|"
+    rf"forestall(?:s|ed|ing)?|stav(?:e|es|ed|ing){SPACE}++off)|n't)"
+    rf"(?:{SPACE}++(?!(?:and|but)\b)[a-z][\w'-]*+){{0,2}}|"
+    rf"\bnon-?|\b(?:{RISE_WORD}|{RISE_COMPARISON})(?:{SPACE}*+/|{SPACE}++(?:or|and)\b))"
     rf"(?:{SPACE}++(?:a|an|the|any|its|their|[a-z]+ly)\b)?{SPACE}*+(?:{CURRENCY}{SPACE}?)?$",
     re.IGNORECASE,
 )
@@ -381,11 +507,12 @@ NEGATED: Final = re.compile(
 # two more words, makes the fall an object, not the amount's own, unless "of" or
 # "by" ties the fall to the amount: "profit after the loss was $5", "revenue and
 # discount is 0.04", "| revenue vs discount | 0.04 |", but "with a loss of $5".
+# Not at the end of a word with hyphens: "the like-for-like decline was $5".
 OBJECT: Final = re.compile(
-    rf"\b(?:after|before|excluding|including|less|minus|of|from|and|with|without|vs|versus|"
-    rf"between|for|per|in|on|by|than|to|despite|amid|amidst|over|under|against|since|"
-    rf"following|during|throughout|through|until|till|within|across|among|amongst|beyond|"
-    rf"past|like|unlike|around|toward|towards|upon|into|onto|via|ahead)"
+    rf"\b(?<!-)(?:after|before|excluding|including|less|minus|of|from|and|with|without|vs|"
+    rf"versus|between|for|per|in|on|by|than|to|despite|amid|amidst|over|under|against|"
+    rf"since|following|during|throughout|through|until|till|within|across|among|amongst|"
+    rf"beyond|like|unlike|around|toward|towards|upon|into|onto|via|ahead)"
     rf"(?:{SPACE}++(?:a|an|the|any|its|their))?"
     rf"(?:{SPACE}++(?!(?:a|an|the)\b)(?:{AMOUNT}|[a-z][\w'-]*)){{0,2}}{SPACE}*+$",
     re.IGNORECASE,
@@ -395,24 +522,51 @@ OWN_LINK: Final = re.compile(r"\b(?:of|by)\b", re.IGNORECASE)
 # outpaced losses by $5".
 BY_LINK: Final = re.compile(r"\bby\b", re.IGNORECASE)
 # A verb right before a fall word that may be a noun makes it one: "outpaced
-# declines in South by $5", "saw a drop by".
+# declines in South by $5", "saw a drop by". A word that names a thing ("Free
+# shipping cut cart abandonment by 8%") or a helping verb ("Prices got cut by
+# 10%") doesn't.
 AFTER_VERB: Final = re.compile(
-    rf"\b(?:{RISE_WORD}|{NEUTRAL_VERB}|{GUESSED_VERB}|(?-i:{LEAD_NOUN}))"
+    rf"\b(?!(?:{ING_NOUN}|got|gets|getting|having|being)\b)"
+    rf"(?:{RISE_WORD}|{NEUTRAL_VERB}|{GUESSED_VERB}|(?-i:{LEAD_NOUN}))"
     rf"(?:{SPACE}++(?:a|an|the|its|their|[a-z]+ly))?{SPACE}++$",
     re.IGNORECASE,
 )
 # A verb such as "was" between a fall verb in the past tense and an amount makes
 # the fall verb part of a phrase before it: "Revenue after prices dropped was $5".
 COPULA: Final = re.compile(r"\b(?:was|were|is|are|been|be)\b", re.IGNORECASE)
+# A rise or a change word after "the" and at most one more word is a noun, so a
+# fall word after it is a verb: "The price increase cut unit sales by 8%". Not a
+# word in the past tense ("These gains offset declines in North by $5") or one
+# after a word in "-s" ("The stores increase cuts by 5%").
+NOUN_PHRASE: Final = re.compile(
+    rf"\b(?:the|a|an|its|their|our|this|that|these|those)"
+    rf"(?:{SPACE}++[\w'&-]++(?<!s))?{SPACE}++"
+    rf"(?!(?:rose|grew|risen|grown|swung|offset)\b)(?:{RISE_TERM}|{NEUTRAL_VERB})(?<!ed)"
+    rf"(?<!ing){SPACE}++$",
+    re.IGNORECASE,
+)
+# Words that name a level after a fall verb without "by": "Revenue declined,
+# reaching $5", "dipped under $50", "fell, standing at $5". After a fall noun
+# they give its size: "The decline reached $5".
+LEVEL_AFTER_VERB: Final = re.compile(
+    rf"\b(?:under|reach(?:es|ed|ing)?|totall?(?:ed|ing)|amount(?:s|ed|ing)?{SPACE}++to|"
+    rf"c(?:ame|omes?|oming){SPACE}++to|st(?:ood|ands?|anding){SPACE}++at)\b",
+    re.IGNORECASE,
+)
+# A verb after a rise word, which takes the amount from it: "Raising prices
+# caused a 5% drop in orders".
+LATER_VERB: Final = re.compile(rf"\b(?:{GUESSED_VERB}|(?-i:{LEAD_NOUN}))\b", re.IGNORECASE)
 # A label that calls what follows it a fall, at the start of a sentence or after
 # a comma: "**Decrease:** South $5", "- Largest decline (Q3 to Q4): South, $5",
 # "biggest gain: North ($9); biggest fall: South ($5)". It holds until the next
 # colon or the end of its sentence, a word such as "but", "while" or "whose", a
 # word that says which way an amount went ("North higher by $9", "with North
 # higher ($9)"), a clause with its own subject ("Q4 sales were $9"), a verb with
-# "by" ("cushioned by North ($9)"), or a verb that takes an amount, right after
-# it or with "by" ("North added $9", "North leading by $9", "North beat East by
-# $9"). "led by Furniture ($9)" names who, "ahead of East ($9)" gives a rank, "North
+# "by" ("cushioned by North ($9)", "driven by a 5% tariff"), "ahead of" with "by"
+# ("North ahead of plan by $9"), or a verb that takes an amount, right after it
+# or with "by" ("North added $9", "North leading by $9", "North beat East by
+# $9"). "led by Furniture ($9)" names who, "hampered by low inventory, at $9"
+# closes its phrase before the amount, "ahead of East ($9)" gives a rank, "North
 # was $9" lists the next fall, and "totalling $9" is a small word, so none ends
 # it. A negation, an object, a period ("during the downturn"), a second subject
 # or a rise makes it no label: "South didn't fall: it rose by $9", "Regions
@@ -439,19 +593,27 @@ FALL_LABEL: Final = re.compile(
 # losses:", "Net loss (or profit):", "Move down (or up):".
 TWO_WAY: Final = re.compile(rf"\b(?:or|{RISE_WORD})\b", re.IGNORECASE)
 # Verbs whose "by" names who or what made the fall, so that a label holds
-# across them: "led by Furniture ($5)", "followed by East ($3)".
+# across them before a name: "led by Furniture ($5)", "followed by East ($3)",
+# but not "driven by a 5% tariff".
 ATTRIBUTION: Final = (
     r"led|driven|followed|caused|explained|dominated|headed|topped|concentrated|"
     r"cent(?:er|r)ed|fuell?ed|powered|impacted|affected|hit|hurt|weighed|dragged|pulled|"
     r"triggered|prompted|spurred|sparked|measured|ranked|sorted|grouped|ordered|"
     r"calculated|computed|defined|segmented|filtered"
 )
+# Small words that may follow a comma that closes a phrase inside a label, before
+# the label's amount: "**Largest decline:** Furniture, hampered by low inventory,
+# at $5".
+LABEL_RESUME: Final = r"at|of|about|around|roughly|nearly|almost|totall?(?:ed|ing)"
 LABEL_END: Final = re.compile(
-    rf"\b(?:but|while|whereas|although|though|yet|versus|vs|whose|(?<!\bof )which|who|where|"
-    rf"{RISE_WORD})\b|(?<!-)\b(?-i:{RISE_COMPARISON})\b(?!-|{SPACE}++of\b)|"
-    rf"\b(?-i:[a-z][\w'-]*){SPACE}++(?:was|were|is|are)\b|"
-    rf"\b(?!(?:{ATTRIBUTION})\b)(?:{NEUTRAL_VERB}|{GUESSED_VERB})"
-    rf"(?:{SPACE}++[a-z]+ly)?{SPACE}++by\b|"
+    rf"\b(?:but|yet(?!{SPACE}++again\b)|versus|vs|{CLAUSE_WORD}|(?<!\bof )which|"
+    rf"{RISE_WORD})\b|"
+    rf"(?<!-)\b(?-i:{RISE_COMPARISON})\b(?!-|{SPACE}++of\b)|"
+    rf"\b(?-i:{RISE_COMPARISON}){SPACE}++of(?:{SPACE}++(?!by\b)[\w'&-]+){{0,3}}{SPACE}++by\b|"
+    rf"(?<![\w'-])(?-i:[a-z][\w'-]*+){SPACE}++(?:was|were|is|are)\b|"
+    rf"\b(?!(?:{ATTRIBUTION})(?:{SPACE}++[a-z]+ly)?{SPACE}++by{SPACE}++(?-i:[A-Z]))"
+    rf"(?:{NEUTRAL_VERB}|{GUESSED_VERB})(?:{SPACE}++[a-z]+ly)?{SPACE}++by\b"
+    rf"(?![^,\d\n]*,(?:{SPACE}++(?:{LABEL_RESUME})\b)*+{SPACE}*+(?:{CURRENCY}{SPACE}?)?$)|"
     rf"\b(?!(?:{FILLER}|{FALL_WORD})\b)(?:{NEUTRAL_VERB}|{GUESSED_VERB}|(?-i:{LEAD_NOUN}))\b"
     rf"(?:(?:{SPACE}++(?!by\b)[\w'&-]+){{0,2}}{SPACE}++by(?:{SPACE}++(?:{FILLER})\b){{0,3}})?"
     rf"{SPACE}*+(?:{CURRENCY}{SPACE}?)?(?=\.?\d|$)",
@@ -783,20 +945,33 @@ def attached(text: str, low: int, before: re.Match[str], start: int) -> bool:
     A negation or a rise before the word detaches it ("didn't fall by $5",
     "gain or loss: $5"), and so does "by" after a word that is no fall verb,
     or a noun after a verb, since "by" is then another word's ("Gains
-    outpaced losses by $5", "Gains outpaced declines in South by $5"). So does
-    a word such as "after" or "and" before it, unless the word is a verb in
-    the past tense with no "was" after it ("Revenue in South fell $5", but
-    "Revenue after prices dropped was $5") or "of" or "by" ties it to the
-    amount: "profit after the loss was $5" and "revenue and discount is
-    0.04", but "with a loss of $5".
+    outpaced losses by $5", "Gains outpaced declines in South by $5", but
+    "The price increase cut unit sales by 8%"). A word that names a level
+    after a fall verb without "by" detaches it too ("declined, reaching $5").
+    So does a word such as "after" or "and" before it, unless the word is a
+    verb in the past tense with no "was" after it ("Revenue in South fell
+    $5", but "Revenue after prices dropped was $5") or "of" or "by" ties it
+    to the amount: "profit after the loss was $5" and "revenue and discount
+    is 0.04", but "with a loss of $5".
     """
     word = before.start("word")
     fall = before.group("word")
+    ambiguous = AMBIGUOUS_FALL.fullmatch(fall) is not None
     noun = FALL_ACTION.fullmatch(fall) is None or (
-        AMBIGUOUS_FALL.fullmatch(fall) is not None and preceded(text, low, word, AFTER_VERB)
+        ambiguous
+        and preceded(text, low, word, AFTER_VERB)
+        and not preceded(text, low, word, NOUN_PHRASE)
     )
-    if preceded(text, low, word, NEGATED) or (
-        noun and BY_LINK.search(text, before.end("word"), start) is not None
+    by = BY_LINK.search(text, before.end("word"), start) is not None
+    if (
+        preceded(text, low, word, NEGATED)
+        or (noun and by)
+        or (
+            not noun
+            and not ambiguous
+            and not by
+            and LEVEL_AFTER_VERB.search(text, before.end("word"), start) is not None
+        )
     ):
         return False
     return (
@@ -818,11 +993,18 @@ def sentence_start(text: str, low: int, position: int) -> int:
 
 
 def rose_before(text: str, start: int) -> bool:
-    """True if a rise word comes before the amount at `start` in its clause."""
+    """True if a rise word comes before the amount at `start` in its clause.
+
+    A verb between them takes the amount from the rise word: "Raising prices
+    caused a 5% drop in orders".
+    """
     low = sentence_start(text, max(0, start - FALL_WINDOW), start)
     for found in CLAUSE_BREAK.finditer(text, low, start):
         low = found.end()
-    return RISE.search(text, low, start) is not None
+    rise: re.Match[str] | None = None
+    for found in RISE.finditer(text, low, start):
+        rise = found
+    return rise is not None and LATER_VERB.search(text, rise.end(), start) is None
 
 
 def amount_by_before(text: str, position: int) -> re.Match[str] | None:
@@ -838,16 +1020,22 @@ def amount_by_before(text: str, position: int) -> re.Match[str] | None:
 def rose_after(text: str, end: int, before: re.Match[str] | None) -> bool:
     """True if a rise word right after the amount that ends at `end` makes it no fall.
 
-    `before` is the fall word before the amount, if any. After a fall verb,
-    "more" says that it fell further ("fell by $5 more than North"), a rise
-    word after "in" or "of" names what fell ("fell 5% in the growth rate"),
-    and "ahead of" names a time ("fell 8% ahead of the holidays").
+    `before` is the fall word before the amount, if any. After a fall verb in
+    the same clause, "more" says that it fell further ("fell by $5 more than
+    North"), a rise word after "in" or "of" names what fell ("fell 5% in the
+    growth rate"), and "ahead of" names a time ("fell 8% ahead of the
+    holidays", but "eased in December, roughly 8% ahead of plan").
     """
     rise = RISE_AFTER.match(text, end)
     if rise is None:
         return False
     further = rise.group("more") or rise.group("named") or rise.group("ahead")
-    return not further or before is None or FALL_ACTION.fullmatch(before.group("word")) is None
+    return (
+        not further
+        or before is None
+        or FALL_ACTION.fullmatch(before.group("word")) is None
+        or CLAUSE_BREAK.search(text, before.end("word"), end) is not None
+    )
 
 
 def fall_labelled(text: str, start: int) -> bool:

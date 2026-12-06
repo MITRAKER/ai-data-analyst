@@ -182,6 +182,8 @@ def test_long_runs_that_took_seconds_to_read_are_read_quickly() -> None:
             ("South fell by 5" + (" for" + " cut in in in in" * 5 + " and by 5") * 7 + ". ") * 25,
             "grounded",
         ),
+        (("Decline: " + "a-" * 26 + " " + "dip " * 22 + "z 5 z z z 5; ") * 100, "grounded"),
+        (("Decline: " + "z-" * 70 + " 5 5 5 5 5; ") * 40, "grounded"),
     ):
         started = time.perf_counter()
         assert evidence.check(answer[:MAX_ANSWER_CHARS]).code == code, answer[:20]
@@ -465,8 +467,96 @@ def test_an_amount_without_a_sign_that_words_call_a_fall_may_match_a_negative_re
         "South's revenue fell steadily up until June by $96,039.75.",
         "South's revenue continued declining by $96,039.75.",
         "Discounts reduced sales at outlet stores by $96,039.75.",
+        "We cut operating costs by $96,039.75.",
+        "Discounts cut reported revenue by $96,039.75.",
+        "Discounts reduced the reported revenue by $96,039.75.",
+        "We reduced fixed costs by $96,039.75.",
+        "We reduced the lead times by 63.29%.",
+        "**Decrease:** South ($5.50), as well as North ($96,039.75).",
+        "**Largest declines:** regions such as South ($96,039.75).",
+        "Discounts reduced sales to retailers by $96,039.75.",
+        "Discounts reduced sales to new customers by $96,039.75.",
+        "Discounts reduced sales to existing customers by $96,039.75.",
+        "Revenue fell from last year to this year by $96,039.75.",
+        "Revenue fell so far this year by $96,039.75.",
+        "North fell by $5.50, and South so far by $96,039.75.",
+        "Sales fell in South at $96,039.75.",
+        "We cut customer support costs by $96,039.75.",
+        "We cut fuel costs by $96,039.75.",
+        "The decline in the take rate was 63.29%.",
+        "The decline in hard drive sales was $96,039.75.",
+        "Management cuts costs by $96,039.75.",
+        "Revenue decreased from April to May by $96,039.75.",
+        "Discounts reduced sales at Outback stores by $96,039.75.",
+        "South trails Top Shop by $96,039.75.",
+        "Discounts reduced sales to the West region by $96,039.75.",
+        "This reduced revenue by $96,039.75.",
+        "This cut revenue by $96,039.75.",
+        "Discounts reduced sales in Reading by $96,039.75.",
+        "Discounts reduced sales at the Help Center by $96,039.75.",
+        "Discounts reduced prices to last-minute buyers by 63.29%.",
+        "Discounts reduced sales to this region by $96,039.75.",
+        "Discounts reduced May sales by $96,039.75.",
+        "We cut this lead time by 63.29%.",
+        "Suppliers cut prices to us by 63.29%.",
+        "We cut prices to them by 63.29%.",
+        "The price increase cut unit sales by 63.29%.",
+        "The price change cut unit sales by 63.29%.",
+        "Their gains drop by 63.29%.",
+        "Free shipping cut cart abandonment by 63.29%.",
+        "Prices got cut by 63.29%.",
+        "The decline in hard drives was $96,039.75.",
+        "The drop in email sends was 63.29%.",
+        "Returns reduced sales to wholesale customers by $96,039.75.",
+        "Returns reduced shipments to key accounts by 63.29%.",
+        "Returns reduced sales to repeat customers by 63.29%.",
+        "Returns reduced sales to independent retailers by 63.29%.",
+        "Returns reduced sales to first-time buyers by 63.29%.",
+        "Raising prices caused a 63.29% drop in orders.",
+        "The decision to raise prices led to a 63.29% decline in unit sales.",
+        "Sales jumped after we saw a 63.29% drop in prices.",
+        "The decline in in-store revenue was $96,039.75.",
+        "The drop in in-app purchases was 63.29%.",
+        "Central trails top-selling West by $96,039.75.",
+        "Management reduces support costs by 63.29%.",
+        "Management lowers fuel costs by 63.29%.",
+        "**Largest decline:** Furniture, hampered by low inventory, at $96,039.75",
+        "**Largest decline:** Furniture, weakened by low demand, $96,039.75",
+        "We cut prices once again by 63.29%.",
+        "Prices were cut once again by 63.29%.",
+        "We cut prices yet again by 63.29%.",
+        "**Largest decline:** South, as expected, at $96,039.75",
+        "The past quarter's decline was $96,039.75.",
+        "The like-for-like decline was $96,039.75.",
+        "Revenue fell by just under 63.29%.",
+        "A decline totaling $96,039.75 hit South.",
+        "Price cuts hurt sales by 63.29%.",
+        "**Inflation-adjusted decline:** South $96,039.75",
+        "North did not rise but fell 63.29%.",
+        "Sales did not hold and fell 63.29%.",
+        "Prices are getting cut by 63.29%.",
+        "North, having cut prices by 63.29%, grew.",
+        "Prices kept being cut by 63.29%.",
+        "We reduced sales to retail partners by 63.29%.",
+        "We reduced sales to corporate clients by 63.29%.",
+        "We reduced sales to high-value accounts by 63.29%.",
+        "We reduced sales to low-income households by 63.29%.",
+        "We cut prices as usual by 63.29%.",
+        "We cut prices once more by 63.29%.",
+        "**Largest decline:** South, yet again, $96,039.75",
+        "The drop in North in-store sales was $96,039.75.",
+        "Revenue grew with marketing costs 63.29% lower.",
+        "Prices get cut by 63.29% every spring.",
+        "The price gets cut by 63.29% every spring.",
+        "The price increase leads to a 63.29% drop in orders.",
+        "Revenue fell so much by 63.29%.",
+        "Losses in South reached $96,039.75.",
+        "Revenue grew and costs had a 63.29% drop.",
     ):
         assert fall.check(answer).ok, answer
+    above = ledger(500, 9, -96039.7500000001)
+    assert above.check("Discounts cut revenue on orders above $500 by $96,039.75.").ok
+    assert above.check("Discounts reduced $9 of gross sales by $96,039.75.").ok
     wrong = ("fell by $96,039.76", "fell by +$96,039.75", "fell by -$96,039.74", "fell 63.28%")
     for other in wrong:
         assert not fall.check(f"South {other}.").ok, other
@@ -478,12 +568,15 @@ def test_an_amount_without_a_sign_that_words_call_a_fall_may_match_a_negative_re
     assert millions.check("South had a $1.2 million (5%) drop.").ok
     chained = ledger(5, -3, -96039.7500000001)
     assert chained.check("North rose by $5, South fell by $3, and East by $96,039.75.").ok
+    # "far from" denies the fall after it even after "the", which may have only
+    # been expected ("far from the 5% decline many expected"), so a comparison with
+    # a fall that happened is withheld: the cost of failing closed.
     compared = ledger(-96039.7500000001, -128567.2)
     for answer in (
         "South fell by $96,039.75, far from the $128,567.20 drop seen in Q3.",
         "This quarter's $96,039.75 decline is far from the $128,567.20 drop in Q3.",
     ):
-        assert compared.check(answer).ok, answer
+        assert not compared.check(answer).ok, answer
 
 
 @pytest.mark.parametrize(
@@ -665,6 +758,117 @@ def test_an_amount_without_a_sign_that_words_call_a_fall_may_match_a_negative_re
         "Revenue fell despite North adding stores by 63.29%.",
         "Revenue fell in to the $96,039.75 range.",
         "Sales dropped in to about $96,039.75.",
+        "We reduced costs widening margins by 63.29%.",
+        "Costs dropped widening margins by 63.29%.",
+        "Costs fell sharply widening margins by 63.29%.",
+        "We reduced prices attracting buyers by 63.29%.",
+        "We cut prices selling more units by 63.29%.",
+        "The decline in North leads by 63.29%.",
+        "Costs fell then North leads by 63.29%.",
+        "Sales fell after West adds stores by 63.29%.",
+        "Costs fell as West eclipses North by 63.29%.",
+        "Costs fell because West eclipses North by 63.29%.",
+        "We reduced costs which pads margins by 63.29%.",
+        "We cut costs that pad margins by 63.29%.",
+        "South fell by $5, as North eclipses by $96,039.75.",
+        "**Biggest decline:** South ($5), as North eclipses West by $96,039.75.",
+        "**Biggest decline:** South ($5), so North eclipses West by $96,039.75.",
+        "Costs fell so West eclipses North by 63.29%.",
+        "Costs fell yet West eclipses North by 63.29%.",
+        "We cut costs to widen margins by 63.29%.",
+        "Prices fell to help sales by 63.29%.",
+        "Costs fell for margins to widen by 63.29%.",
+        "Costs fell then West could top North by 63.29%.",
+        "Costs fell then West will top North by 63.29%.",
+        "Sales dropped in at $96,039.75.",
+        "The price cut helps sales by 63.29%.",
+        "The decline catapults sales by 63.29%.",
+        "South's decline catapults sales by 63.29%.",
+        "South\u2019s decline catapults sales by 63.29%.",
+        "We cut costs to address margins by 63.29%.",
+        "We cut costs to focus spending by 63.29%.",
+        "Price cuts help sales by 63.29%.",
+        "Price cuts fuel sales by 63.29%.",
+        "Price drops in North help sales by 63.29%.",
+        "The drops in North help sales by 63.29%.",
+        "The drop in North tops South by 63.29%.",
+        "South fell by $5, and North tops by $96,039.75.",
+        "Sales dropped ahead of plan by 63.29%.",
+        "Sales dropped above plan by 63.29%.",
+        "Costs fell with margins higher by 63.29%.",
+        "**Biggest decline:** South ($5), which eclipses North by $96,039.75.",
+        "South fell by $5, which eclipses North by $96,039.75.",
+        "Unit sales fell after we adjusted prices upward by 63.29%.",
+        "Free cash flow fell after building inventory by 63.29%.",
+        "Unit sales fell until we adjusted prices by 63.29%.",
+        "Unit sales fell up until the company adjusted prices by 63.29%.",
+        "Costs fell after we restated revenue by $96,039.75.",
+        "Sales fell despite building inventory by 63.29%.",
+        "Bookings eased in December, roughly 63.29% ahead of plan.",
+        "Costs eased in Q4, roughly 63.29% more than budget.",
+        "**Biggest decline:** South ($5), with North ahead of plan by $96,039.75.",
+        "Profit fell after marketing overspent its budget by 63.29%.",
+        "Sales dropped after East overtook West by 63.29%.",
+        "Revenue was flat, far from the 63.29% decline many expected.",
+        "North fell by $5 and leads West by $96,039.75.",
+        "North fell by $5 and wins over East by $96,039.75.",
+        "North fell by $5, and adds stores by $96,039.75.",
+        "North did not see a 63.29% drop thanks to the promotion.",
+        "North avoided a 63.29% drop.",
+        "The promotion helped North avert a 63.29% decline.",
+        "North never posted a 63.29% drop.",
+        "North didn't post a 63.29% drop.",
+        "Sales held steady instead of a 63.29% drop.",
+        "Revenue declined in December, reaching $96,039.75.",
+        "Revenue declined in December, totaling $96,039.75.",
+        "Revenue declined in December, standing at $96,039.75.",
+        "Revenue dipped under $96,039.75.",
+        "Revenue declined, coming to $96,039.75.",
+        "Sales fell by $5, driven by a 63.29% tariff on imports.",
+        "Sales fell by $5, hit by a 63.29% price hike.",
+        "Sales fell by $5, hurt by 63.29% wage inflation.",
+        "**Why sales fell:** a 63.29% price hike in March cut demand.",
+        "**Biggest decline:** South ($5), despite a $96,039.75 uplift in North.",
+        "Despite earlier losses, a rally of 63.29% in Q4 lifted the year.",
+        "**Largest decline:** Furniture, hit by a 63.29% tariff",
+        "**Largest decline:** Furniture ($5), driven by a 63.29% tariff.",
+        "**Net decline:** $5, partly offset by North, East and West ($96,039.75).",
+        "These gains offset declines in North by $96,039.75.",
+        "The stores increase cuts by 63.29%.",
+        "**Why margins fell:** a 63.29% markup on imports.",
+        "Germany posted losses, Italy $96,039.75.",
+        "North prevented a 63.29% drop.",
+        "North escaped a 63.29% drop.",
+        "North was spared a 63.29% drop.",
+        "North dodged a 63.29% drop.",
+        "North forestalled a 63.29% drop.",
+        "North staved off a 63.29% drop.",
+        "Sales held steady rather than a 63.29% drop.",
+        "Costs fell whilst West eclipses North by 63.29%.",
+        "Sales dropped before East overbid West by 63.29%.",
+        "Sales dropped since East overbid West by 63.29%.",
+        "Sales dropped till East overbid West by 63.29%.",
+        "Revenue dropped the week we overbid West by 63.29%.",
+        "Revenue dropped the week they overbid West by 63.29%.",
+        "Revenue dropped the week he overbid West by 63.29%.",
+        "Revenue dropped the week she overbid West by 63.29%.",
+        "Sales dropped the week East overtook West by 63.29%.",
+        "Sales fell by $5, led by about 63.29% in South.",
+        "Revenue declined, amounting to $96,039.75.",
+        "North did not even see a 63.29% drop.",
+        "The team increased cuts by 63.29%.",
+        "Costs fell, with the team increasing cuts by 63.29%.",
+        "**Largest decline:** Furniture ($5), driven by tariffs of 63.29%.",
+        "**Biggest decline:** Smith, who spent $96,039.75 on travel.",
+        "**Biggest decline:** Smith, from whom we bought $96,039.75 of stock.",
+        "**Biggest decline:** Ohio, where we spent $96,039.75 on ads.",
+        "Sales improved after prices increased 63.29% less than costs.",
+        "Sales fell by $5, hit by a 63.29% tariff.",
+        "Sales fell by $5, hurt by a 63.29% tariff.",
+        "**Biggest decline:** South ($5), despite 63.29% wage inflation.",
+        "Costs fell once North overbids West by 63.29%.",
+        "Unit sales fell up until Acme overbid West by 63.29%.",
+        "The tariff offset declines in North by $96,039.75.",
     ],
 )
 def test_an_amount_without_a_sign_or_a_fall_of_its_own_must_match_as_written(answer: str) -> None:
@@ -804,7 +1008,13 @@ def test_a_fall_label_holds_over_names_and_words_that_take_no_amount() -> None:
         "**Total decline:** $128,567.20, of which South was $96,039.75",
         "**Largest declines:** South ($96,039.75), higher-end models ($32,527.45)",
         "**Largest decline:** Greater China ($96,039.75)",
+        "**Largest declines:** South ($96,039.75), led primarily by East ($32,527.45).",
     ):
+        assert falls.check(right).ok, right
+    # A comma closes a phrase with "by" inside the label, and the amount may come
+    # after a small word.
+    for small in ("at", "of", "about", "around", "roughly", "nearly", "almost", "totaling"):
+        right = f"**Largest decline:** Furniture, hampered by low inventory, {small} $96,039.75"
         assert falls.check(right).ok, right
 
 
@@ -847,6 +1057,8 @@ def test_a_clause_without_its_verb_goes_the_way_of_the_amount_before_it() -> Non
         "South fell by $96,039.75, and North leads by $32,527.45.",
         "South fell by $96,039.75, and North beats it by $32,527.45.",
         "South fell by $96,039.75, and North wins by $32,527.45.",
+        "South fell by $96,039.75, and North won by $32,527.45.",
+        "South fell by $96,039.75, and North overtook West by $32,527.45.",
         "South fell by $96,039.75, and North outsold West by $32,527.45.",
         "South fell by $96,039.75, and North outgrew it by $32,527.45.",
         "South fell by $96,039.75, and North exceeds it by $32,527.45.",
@@ -858,8 +1070,15 @@ def test_a_clause_without_its_verb_goes_the_way_of_the_amount_before_it() -> Non
         "South fell by $96,039.75, and North leads West by $32,527.45.",
         "South fell by $96,039.75, and above plan by $32,527.45.",
         "South fell by $96,039.75, partially offset by $32,527.45.",
+        "Both regions fell by $96,039.75, and lead West by $32,527.45.",
+        "Both regions fell by $96,039.75, and lead the West by $32,527.45.",
+        "North and South fell by $96,039.75, and lead by $32,527.45.",
+        "South fell by $96,039.75, and North and East add stores by $32,527.45.",
     ):
         assert not change.check(wrong).ok, wrong
+    # Such a clause holds at most three words before "by", so a longer one is
+    # withheld: the cost of failing closed.
+    assert not change.check("South fell by $96,039.75, and its margin over East by $32,527.45.").ok
     falls = ledger(-96039.7500000001, -32527.45)
     assert falls.check("South fell by $96,039.75" + ", and East by $32,527.45" * 7 + ".").ok
     too_long = falls.check("South fell by $96,039.75" + ", and East by $32,527.45" * 8 + ".")
@@ -910,6 +1129,63 @@ def test_to_and_from_name_a_level_not_the_size_of_a_fall() -> None:
     for level in ("fell to $55,713.16", "fell from $151,752.91", "was down to $55,713.16"):
         assert not losses.check(f"Profit {level}.").ok, level
     assert not losses.check("Profit dropped 5% to $55,713.16.").ok
+
+
+def test_in_names_what_fell_only_with_a_word_or_a_month_after_it() -> None:
+    monthly = ledger("2025-06", -96039.7500000001)
+    assert monthly.check("The biggest monthly decline was in 2025-06 at $96,039.75.").ok
+    assert monthly.check("The biggest monthly decline was in 2025-06, at $96,039.75.").ok
+    assert not monthly.check("Sales dropped in at $96,039.75.").ok
+
+
+# The right answers that GUARDRAILS.md lists as the cost of failing closed, each
+# with the same fall said with its fall word next to the amount, as the system
+# prompt asks. When the guard learns to read one, take it off that list.
+@pytest.mark.parametrize(
+    ("withheld", "released"),
+    [
+        (
+            "Sales of laptops fell by $96,039.75, and hard drives by $32,527.45.",
+            "Sales of laptops fell by $96,039.75, and sales of hard drives fell by $32,527.45.",
+        ),
+        ("We cut prices on tank tops by 63.29%.", "We cut prices by 63.29% on tank tops."),
+        ("## Q3 Revenue Falls 63.29%", "## Q3 revenue falls 63.29%"),
+        ("Revenue fell after the launch by 63.29%.", "Revenue fell by 63.29% after the launch."),
+        (
+            "Revenue fell up until the end of June by 63.29%.",
+            "Revenue fell by 63.29% up until the end of June.",
+        ),
+        ("We cut prices as planned by 63.29%.", "We cut prices by 63.29% as planned."),
+        ("We reduced landscaping costs by $96,039.75.", "Landscaping costs fell by $96,039.75."),
+        (
+            "Revenue fell compared to Q3 by $96,039.75.",
+            "Revenue fell by $96,039.75 compared to Q3.",
+        ),
+        (
+            "Discounts reduced sales to enterprise customers by $96,039.75.",
+            "Sales to enterprise customers fell by $96,039.75.",
+        ),
+        (
+            "Revenue saw an adjusted decline by 63.29%.",
+            "Revenue saw an adjusted decline of 63.29%.",
+        ),
+        ("Revenue lost via markdowns totaled $96,039.75.", "Markdowns cut revenue by $96,039.75."),
+        (
+            "**Largest decline:** Furniture, led by the West region ($96,039.75)",
+            "**Largest decline:** Furniture, led by West ($96,039.75)",
+        ),
+        (
+            "South fell by $96,039.75, and larger accounts by $32,527.45.",
+            "South fell by $96,039.75, and larger accounts fell by $32,527.45.",
+        ),
+    ],
+)
+def test_a_fall_the_guard_cannot_read_is_withheld_but_can_be_said_another_way(
+    withheld: str, released: str
+) -> None:
+    falls = ledger(-96039.7500000001, -32527.45, -0.6328692497)
+    assert not falls.check(withheld).ok
+    assert falls.check(released).ok
 
 
 @pytest.mark.parametrize(

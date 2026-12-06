@@ -64,7 +64,8 @@ without a sign must match an observed value as it is written, so
 `Profit was $300` can't state a loss of -300, unless words attached to the
 amount say that it fell: then it may also match the negative value. Those words
 are a fall word right after the amount, with no rise word before the amount in
-its clause (`a 5% drop`, `$300 lower`, `a $300 (5%) decline`, `$300 in losses`);
+its clause unless a verb comes between them (`a 5% drop`, `$300 lower`,
+`a $300 (5%) decline`, `$300 in losses`, `Raising prices caused a 5% drop`);
 one before it with only small words, or a place, a period or what fell, between
 (`fell by $300`, `down 5%`, `a loss of $300`, `the decline in South was $300`,
 `the decline in win rate was 5%`, `the drop from Q3 to Q4 was $300`,
@@ -75,15 +76,21 @@ one before it with only small words, or a place, a period or what fell, between
 label (`**Decrease:** South $300`), which holds until the end of its line, the
 next colon, semicolon or full stop, a contrast such as `but` or `while`, words
 that start a clause about something else (`whose sales were $100`,
-`which is 5%`, `sales were $100`, though not `of which South was $100`), a word
+`which is 5%`, `sales were $100`, `as North tops West by $100`, though not
+`of which South was $100`, `as well as North ($100)` or `as expected`), a word
 that says which way an amount went (`North higher by $100`, `North up $100`,
 `with North higher ($100)`), or a verb that takes an amount, right after it or
 with `by` (`North added $100`, `North leading by $100`,
-`offset by North ($100)`). `led by Furniture ($100)` and `driven by` only name
-who, so they don't end a label. A clause with a word like those is its own, so
-`fell by $300, and North leads by $100`, `and leads by $100`,
-`and above plan by $100` and `partially offset by $100` don't make the $100 a
-fall, and `and larger accounts by $100` is withheld. A word counts as a verb
+`offset by North ($100)`, `driven by a 5% tariff`, `hit by a 5% price hike`).
+A verb such as `led`, `followed` or `driven` before `by` and a name with a
+capital only names who (`led by Furniture ($100)`,
+`led primarily by East ($100)`), and a phrase that a comma closes
+(`Furniture, hampered by low inventory, at $300`) doesn't end the label either.
+A clause with a word like those is its own, so
+`fell by $300, and North leads by $100`, `and leads West by $100`,
+`, as North tops by $100`, `, driven by a 5% tariff`, `and above plan by $100`
+and `partially offset by $100` don't make the $100 a fall, and
+`and larger accounts by $100` is withheld. A word counts as a verb
 because of how it ends only in lower case, since `Clothing`, `United States`
 and `Spring` are names, and `higher`, `larger` or `ahead` say which way an
 amount went only when they take it with `by`, or in a label: `ahead of East` is
@@ -93,55 +100,100 @@ with a capital, which is the season (`Revenue in Fall was $300`), and `Dip`,
 (`Spinach Dip: $300`).
 
 A rise word right after an amount makes it no fall, whatever comes before it
-(`losses were $300 higher`, `a $300 increase in North`, `$300 of growth`),
-except after a word that can be a fall verb, where `more` says that it fell
-further (`fell by $300 more than North`), `ahead of` is a time
-(`fell 5% ahead of the holiday season`) and `in the growth rate` names what
-fell (`a decline of 5% in the growth rate`). The words after an amount end at a
-word that starts another clause, such as `then`, `because` or `although`
-(`fell by $300 because costs rose`), and `up until June` is a time, not a rise.
-A fall word after a word such as `after`, `and`, `in`, `since` or `during` is
-an object, not the amount's (`profit after the loss was $300`,
+(`losses were $300 higher`, `a $300 increase in North`, `$300 of growth`,
+`a 5% price hike`, `a 5% markup`, `5% wage inflation`, though not
+`inflation-adjusted`), except after a fall verb in the same clause, where `more`
+says that it fell further (`fell by $300 more than North`), `ahead of` is a time
+(`fell 5% ahead of the holiday season`, but
+`eased in December, roughly 5% ahead of plan` compares) and
+`in the growth rate` names what fell (`a decline of 5% in the growth rate`).
+The words after an amount end at a word that starts another clause, such as
+`then`, `because` or `although` (`fell by $300 because costs rose`), and
+`up until June` is a time, not a rise.
+A fall word after a word such as `after`, `and`, `in`, `since` or `during` is an
+object, not the amount's (`profit after the loss was $300`,
 `Revenue since the price cut was $300`, `Revenue and discounts were $300`),
 unless it is a verb in the past tense with no `was` or `is` before the amount
-(`Revenue in South fell 5%`, but not `Revenue after prices dropped was $300`)
-or `of` or `by` ties it to the amount (`with a loss of $300`), and `by` after a
+(`Revenue in South fell 5%`, but not `Revenue after prices dropped was $300`) or
+`of` or `by` ties it to the amount (`with a loss of $300`), and `by` after a
 fall word that is no verb, or that follows a verb, belongs to another word
-(`Gains outpaced losses by $300`, `outpaced the decline by $300`). A fall
-verb's object ends at a verb such as `left` and at a word in `-ed` after its
-first (`The dip left revenue above Q3 by $300`,
-`reduced costs that widened margins by 5%`), and its first word may end in
-`-ed` or `-ing` only after a fall word that can't be a noun
-(`Price cuts widened margins by 5%` is no fall): so
-`reduced reported revenue by $300` and `reduced operating costs by $300` are
-falls, but `reduced the reported revenue by $300` and
-`cut operating costs by $300` are withheld. `negative` counts with at most two
-words that say what was negative (`negative growth of 5%`,
-`negative adjusted EBITDA of $300`), but not with a word that joins or a verb
-(`negative but rose by 5%`), and `non-negative` and `anything but negative` are
-no fall. A negation (`didn't fall by $300`, `a non-loss of $300`,
-`far from a $300 drop`, while `far from the $300 drop in Q3` compares), a
-level (`fell to $300`, `down from $300`,
-`fell from Q3 to $300`), a rise just before the fall word
-(`gain or loss: $300`), a label that names a second way or denies a fall
-(`Net loss (or profit):`, `Nothing declined:`, `Regions spared a fall:`),
-a verb that takes the `by` itself (`cut prices to grow revenue by $300`,
-`changed by $300`, `the price cut raised sales by $300`), a contrast
+(`Gains outpaced losses by $300`, `outpaced the decline by $300`,
+`The team increased cuts by 5%`). A fall word after a rise noun, `got`,
+`having` or a word that names a thing is a verb all the same
+(`The price increase cut unit sales by 8%`, `Prices got cut by 10%`,
+`Free shipping cut cart abandonment by 8%`), but one after `the`, `its` or a
+name with `'s` is a noun (`The decline spurs sales by 5%`). A fall verb's object
+ends at `more` (but not `once more`), at `ahead` or `above` (but not
+`above $500`), at a word that joins or starts a clause (`yet`, `as`, `because`,
+`so`, `whilst`, `who`, `which`, `that`, though not `as well as`, `such as`,
+`as expected`, `as usual`, `so far`, `once again` or `yet again`), at `after`,
+`before`, `since`, `despite` and `until`
+(`Unit sales fell after we adjusted prices upward by 5%`, though
+`up until June` is a time), at a subject such as `we`, at `to` before a verb
+(`cut costs to widen margins by 5%`, but not
+`reduced sales to retailers by $300`, `to wholesale customers` or
+`from Q3 to Q4`), at a word such as `could`, and at a verb: one such as `left`
+(`The dip left revenue above Q3 by $300`), a past tense that doesn't end in
+`-ed` (`overspent`, `overtook`), a present tense from a list of about seventy
+(`helps`, `tops`, and `help` after a plural: `Price cuts help sales by 5%`,
+though `reduces` and `lowers` take an object:
+`Management reduces support costs by 12%`), `leads`, `wins` or `adds` after a
+word that isn't `the`, and a word in `-ed` or `-ing` unless it is on a short
+list of words that name or describe a thing, such as `operating`, `shipping`,
+`reported` or `fixed`. `hit` and `hurt` don't end it, since they say that it
+fell too (`Price cuts hurt sales by 5%`). So `cut operating costs by $300` and
+`reduced the reported revenue by $300` are falls,
+`Price cuts widened margins by 5%`, `We cut costs widening margins by 5%` and
+`Costs fell as West tops North by 5%` are not, and a fall with a word that isn't
+on the list (`reduced landscaping costs by $300`) is withheld. A verb in the
+present tense that isn't on the list, or that is as often a noun (`drive`,
+`fuel`, `support`), is still read as part of an object or a place, so
+`Price drops in North drive sales by 5%` is released over a fall of 5%, while
+one before `was` is a plural (`the decline in hard drives was $300`), and a word
+joined to the next by a hyphen stays in a place
+(`the decline in in-store revenue was $300`).
+`negative` counts with at most two words that say what was negative
+(`negative growth of 5%`, `negative adjusted EBITDA of $300`), but not with a
+word that joins or a verb (`negative but rose by 5%`), and `non-negative` and
+`anything but negative` are no fall. A negation, perhaps with two words after
+it but not `and` or `but` (`didn't fall by $300`, `did not see a $300 drop`,
+`a non-loss of $300`, `far from the $300 decline many expected`, but not
+`did not rise but fell 5%`), a word that says a fall was kept away
+(`avoided`, `averted`, `prevented`, `escaped`, `spared`, `dodged`,
+`forestalled`, `staved off`, `instead of`, `rather than`), a level
+(`fell to $300`, `down from $300`, `fell from Q3 to $300`, `dropped in at $300`,
+and after a fall verb without `by`, `declined, reaching $300`, `totaling`,
+`standing at`, `coming to`, `amounting to` or `dipped under $300`, though after a
+fall noun they give its size: `A decline totaling $300`), a rise just
+before the fall word (`gain or loss: $300`), a label that names a second way or
+denies a fall (`Net loss (or profit):`, `Nothing declined:`,
+`Regions spared a fall:`), a verb that takes the `by` itself
+(`cut prices to grow revenue by $300`, `changed by $300`,
+`the price cut raised sales by $300`), a contrast
 (`losses versus a $300 profit`) and a fall word elsewhere in the sentence
 (`Revenue fell, and profit was $300`) don't count, and other words for a fall
 (`a difference of $300`) aren't read as one, so such an answer is withheld
-unless the amount carries its minus. A negative value in a column whose name
-says that it holds falls as positive amounts (`decline`,
-`revenue_drop`) may be a rise, so no fall word can state it. The guard can't see
-which way a query subtracted, so it doesn't check the words around a positive
-value: `fell by $300` over a rise of 300 is released, as it always was. The
-system prompt asks for a change computed as new minus old, a minus only on a
-value that a query returned as negative, and, for a negative value written
-without its minus, words right next to it that say it fell. A spaced sign
-(`- $300`), parentheses (`($300)`), a minus right after closing emphasis
-(`**North**−$300`, which reads as a separator) and an invisible character
-between a sign and its amount are not read as signs; the system prompt asks for
-a minus directly before the number or its currency symbol.
+unless the amount carries its minus. Failing closed withholds some right
+answers: `Sales of laptops fell by $5,000, and hard drives by $3,000` and
+`We cut prices on tank tops by 15%`, since `drives` and `tops` are verbs as
+often as nouns; a title in capitals (`## Q3 Revenue Falls 12%`);
+`far from the $20 drop in Q3`, since `far from` may deny a fall that was only
+expected; `led by the West region ($5)` in a label;
+`Revenue fell after the launch by 5%`; `fell up until the end of June by 5%`;
+`Revenue lost via markdowns totaled $5`; `We cut prices as planned by 5%`;
+`reduced sales to enterprise customers by 5%`; and
+`Revenue saw an adjusted decline by 5%`. A negative value in a column whose name
+says that it holds falls as positive amounts (`decline`, `revenue_drop`) may be
+a rise, so no fall word can state it. The guard can't see which way a query
+subtracted, so it doesn't check the words around a positive value:
+`fell by $300` over a rise of 300 is released, as it always was. The system
+prompt asks for a change computed as new minus old, a minus only on a value that
+a query returned as negative, and, for a negative value written without its
+minus, words right next to it that say it fell. A spaced sign (`- $300`),
+parentheses (`($300)`), a minus right after closing emphasis (`**North**−$300`,
+which reads as a separator) and an invisible character between a sign and its
+amount are not read as signs; the system prompt asks for a minus directly before
+the number or its currency symbol.
 
 A month label such as `2025-05`, as `strftime(col, '%Y-%m')` returns it, must be
 one that a successful result or a recognized date contained, as an ISO date
