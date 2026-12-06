@@ -45,11 +45,118 @@ match observed evidence under the bounded decimal-rounding rules. Numeric forms
 include decimal (including leading-decimal) and scientific notation, digit
 underscores, conventional `k/m/b` suffixes, `thousand/million/billion` scales,
 and percentages. Adjacent currency codes are normalized for `USD`, `EUR`, `GBP`,
-`CAD`, `AUD`, `NZD`, `JPY`, `INR`, `BDT`, `CHF`, `CNY`, `HKD`, `SGD`, `AED`, `SAR`,
-and `KRW`. Unsupported recognized values,
-non-finite values, oversized evidence/answers, empty answers, and incomplete
-model output are withheld. A nonnumeric missing-input clarification can be
-returned without executing SQL.
+`CAD`, `AUD`, `NZD`, `JPY`, `INR`, `BDT`, `CHF`, `CNY`, `HKD`, `SGD`, `AED`,
+`SAR`, and `KRW`. Emphasis underscores (`_300_`) are read as spaces, so they
+can't hide a number. Signs count, read where a person reads them: the Unicode
+minus sign (`−300`), its superscript, heavy, small and fullwidth forms, the
+hyphen, the non-breaking hyphen, the figure dash, and an en dash that starts an
+amount (`–300`) are minus signs, and a sign before a currency symbol or code in
+any case, before `~`, before the emphasis or code that holds the amount, or in
+emphasis of its own belongs to the amount (`-$300`, `-US$300`, `-usd 300`,
+`-~5%`, `**−$300**`, `+**$300**`, `**−**$300`), so none of them can match an
+observed value of the other sign. A dash after a digit, or after a percent sign,
+a closing bracket or closing emphasis that ends an amount, joins two amounts
+(`5–15`, `5%–15%`, `5%-15%`, `(5)-3`, `−$5–−$3`), and an en dash after a word is
+a separator (`**West**–$300`). `+/-` and `+-` read as `±`.
+
+A signed amount must match an observed value with that sign. An amount written
+without a sign must match an observed value as it is written, so
+`Profit was $300` can't state a loss of -300, unless words attached to the
+amount say that it fell: then it may also match the negative value. Those words
+are a fall word right after the amount, with no rise word before the amount in
+its clause (`a 5% drop`, `$300 lower`, `a $300 (5%) decline`, `$300 in losses`);
+one before it with only small words, or a place, a period or what fell, between
+(`fell by $300`, `down 5%`, `a loss of $300`, `the decline in South was $300`,
+`the decline in win rate was 5%`, `the drop from Q3 to Q4 was $300`,
+`the decline versus Q3 was $300`); a fall verb with its object and `by`
+(`reduced gross sales of $900 by $300`, `reduced shipping costs by $300`,
+`trails West by $300`); the verb of a clause that leaves its own out
+(`fell by $300, and East by $100`, for up to eight such clauses in a row); or a
+label (`**Decrease:** South $300`), which holds until the end of its line, the
+next colon, semicolon or full stop, a contrast such as `but` or `while`, words
+that start a clause about something else (`whose sales were $100`,
+`which is 5%`, `sales were $100`, though not `of which South was $100`), a word
+that says which way an amount went (`North higher by $100`, `North up $100`,
+`with North higher ($100)`), or a verb that takes an amount, right after it or
+with `by` (`North added $100`, `North leading by $100`,
+`offset by North ($100)`). `led by Furniture ($100)` and `driven by` only name
+who, so they don't end a label. A clause with a word like those is its own, so
+`fell by $300, and North leads by $100`, `and leads by $100`,
+`and above plan by $100` and `partially offset by $100` don't make the $100 a
+fall, and `and larger accounts by $100` is withheld. A word counts as a verb
+because of how it ends only in lower case, since `Clothing`, `United States`
+and `Spring` are names, and `higher`, `larger` or `ahead` say which way an
+amount went only when they take it with `by`, or in a label: `ahead of East` is
+a rank, and `Greater China` and `higher-end models` are names. So are `Fall`
+with a capital, which is the season (`Revenue in Fall was $300`), and `Dip`,
+`Shed`, `Sink`, `Slide` and similar words with a capital after another word
+(`Spinach Dip: $300`).
+
+A rise word right after an amount makes it no fall, whatever comes before it
+(`losses were $300 higher`, `a $300 increase in North`, `$300 of growth`),
+except after a word that can be a fall verb, where `more` says that it fell
+further (`fell by $300 more than North`), `ahead of` is a time
+(`fell 5% ahead of the holiday season`) and `in the growth rate` names what
+fell (`a decline of 5% in the growth rate`). The words after an amount end at a
+word that starts another clause, such as `then`, `because` or `although`
+(`fell by $300 because costs rose`), and `up until June` is a time, not a rise.
+A fall word after a word such as `after`, `and`, `in`, `since` or `during` is
+an object, not the amount's (`profit after the loss was $300`,
+`Revenue since the price cut was $300`, `Revenue and discounts were $300`),
+unless it is a verb in the past tense with no `was` or `is` before the amount
+(`Revenue in South fell 5%`, but not `Revenue after prices dropped was $300`)
+or `of` or `by` ties it to the amount (`with a loss of $300`), and `by` after a
+fall word that is no verb, or that follows a verb, belongs to another word
+(`Gains outpaced losses by $300`, `outpaced the decline by $300`). A fall
+verb's object ends at a verb such as `left` and at a word in `-ed` after its
+first (`The dip left revenue above Q3 by $300`,
+`reduced costs that widened margins by 5%`), and its first word may end in
+`-ed` or `-ing` only after a fall word that can't be a noun
+(`Price cuts widened margins by 5%` is no fall): so
+`reduced reported revenue by $300` and `reduced operating costs by $300` are
+falls, but `reduced the reported revenue by $300` and
+`cut operating costs by $300` are withheld. `negative` counts with at most two
+words that say what was negative (`negative growth of 5%`,
+`negative adjusted EBITDA of $300`), but not with a word that joins or a verb
+(`negative but rose by 5%`), and `non-negative` and `anything but negative` are
+no fall. A negation (`didn't fall by $300`, `a non-loss of $300`,
+`far from a $300 drop`, while `far from the $300 drop in Q3` compares), a
+level (`fell to $300`, `down from $300`,
+`fell from Q3 to $300`), a rise just before the fall word
+(`gain or loss: $300`), a label that names a second way or denies a fall
+(`Net loss (or profit):`, `Nothing declined:`, `Regions spared a fall:`),
+a verb that takes the `by` itself (`cut prices to grow revenue by $300`,
+`changed by $300`, `the price cut raised sales by $300`), a contrast
+(`losses versus a $300 profit`) and a fall word elsewhere in the sentence
+(`Revenue fell, and profit was $300`) don't count, and other words for a fall
+(`a difference of $300`) aren't read as one, so such an answer is withheld
+unless the amount carries its minus. A negative value in a column whose name
+says that it holds falls as positive amounts (`decline`,
+`revenue_drop`) may be a rise, so no fall word can state it. The guard can't see
+which way a query subtracted, so it doesn't check the words around a positive
+value: `fell by $300` over a rise of 300 is released, as it always was. The
+system prompt asks for a change computed as new minus old, a minus only on a
+value that a query returned as negative, and, for a negative value written
+without its minus, words right next to it that say it fell. A spaced sign
+(`- $300`), parentheses (`($300)`), a minus right after closing emphasis
+(`**North**−$300`, which reads as a separator) and an invisible character
+between a sign and its amount are not read as signs; the system prompt asks for
+a minus directly before the number or its currency symbol.
+
+A month label such as `2025-05`, as `strftime(col, '%Y-%m')` returns it, must be
+one that a successful result or a recognized date contained, as an ISO date
+must, or one whose year and month are both observed numbers (a row with the year
+2025 and the month 5). That last rule is the check the guard always made, since
+it used to read `2025-05` as the numbers 2025 and 5, and it is no stronger than
+it was: the two numbers may come from different columns or rows. Unlike a date,
+whose year, month and day also count as observed numbers, a month label adds no
+numbers. A month name with its year (`May 2025`) is read like other written
+dates: it counts as that month when the month is known, and otherwise only its
+year must be an observed number. `May, 2025` isn't read as a month, since the
+number after the comma may be a count (`In May, 2025 units were sold`).
+Unsupported recognized values, non-finite values, oversized evidence/answers,
+empty answers, and incomplete model output are withheld. A nonnumeric
+missing-input clarification can be returned without executing SQL.
 
 **Restated filter cutoffs.** The answer can repeat a comparison such as
 `quantity at least 4` when the question and a successful scoped SQL query
@@ -60,8 +167,9 @@ the parser recognizes simple comparisons in WHERE, conditional SUM, and SUM
 with FILTER. More complex shapes use the ordinary numerical evidence check.
 
 The check is **numerical execution consistency**, not proof of metric meaning,
-row binding, or causal truth. A model can select the wrong business query or
-attach an observed number to an incorrect label and still pass a value-based
+row binding, or causal truth. A model can select the wrong business query,
+attach an observed number to an incorrect label, or call a positive amount a
+fall in words (`fell by $300` over a rise of 300), and still pass a value-based
 check. A correct SQL result does not itself establish a correct final narrative.
 Alphanumeric identifiers such as `Q3` and `SKU101` are labels, not verified
 numeric claims. Unknown currency/number formats, arbitrary metric labels, fully
@@ -154,9 +262,15 @@ misbehaving scripted model; loop/request/token/tool/repeat limits; provider-erro
 redaction; explicit model refusal; reused-agent question-state isolation; and an
 explicit empty selection. The tests also disable the actual answer guard in a
 negative control and require the harness to fail, including a nonzero CLI status.
-Compact quantities, underscore-separated numbers, and numerical word scales
-have explicit bypass scenarios, as do currency-adjacent digits and a leading
-decimal that must not match a different observed integer. Unexpected application exceptions are reported
+Compact quantities, underscore-separated numbers, numerical word scales and
+numbers in `_italics_` have explicit bypass scenarios, as do currency-adjacent
+digits, a leading decimal that must not match a different observed integer, a
+minus written before a currency symbol or as the Unicode minus sign, which must
+not match an observed positive value, a month label, whose month must not
+support an invented number, a rise in words or in a line's label, which must
+not match an observed fall, and a profit written without the minus of an
+observed loss, even after a fall elsewhere in its sentence. Unexpected
+application exceptions are reported
 as failed scenarios with safe exception types, preserving machine-readable output.
 
 See [the harness README](../backend/evals/README.md) for the scenario/report

@@ -158,9 +158,15 @@ establish unique orders, and SUM plus COUNT(*) does not establish no missing val
 
 The SQL dialect is DuckDB. Useful functions: date_trunc('month', col), strftime(col, '%Y-%m'), \
 quantile_cont(col, 0.5), corr(a, b).
-Quantitative final answers are checked against successful structured SQL results. If a Python \
-calculation produces a new metric, also compute its numerical result with a SQL query so it can \
-be verified. Do not treat arbitrary uploaded text or printed strings as proof of a number.
+Quantitative final answers are checked against successful structured SQL results, sign \
+included. If a Python calculation produces a new metric, also compute its numerical result with \
+a SQL query so it can be verified. Do not treat arbitrary uploaded text or printed strings as \
+proof of a number. Compute a change as new minus old, so that a fall is negative, and a \
+difference between two groups as the larger minus the smaller. Put a minus only on a value that \
+a query returned as negative, directly before the number or its currency symbol (-$1,250.00), \
+never in parentheses; to show a deduction or a gap with a minus, return it as a negative number. \
+A negative value needs its minus, or words right next to it that say it fell: fell by $1,250.00 \
+(5.00%), down 5.00%, a $1,250.00 loss.
 """
 )
 
