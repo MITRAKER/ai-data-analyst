@@ -1955,4 +1955,246 @@ reason. Start with the answers that weren't correct.
 
 ---
 
-*Next: Lesson 5, part 4. A demo.*
+## Part 4: A demo, recorded by a browser test
+
+### What we built
+
+People read a README in seconds. A short GIF at the top shows what the app does
+better than any paragraph: you upload a CSV file, ask a question in plain
+English, watch the agent write and run SQL, and get the answer with a chart.
+This part records that GIF with code instead of by hand, so that it can be
+recorded again after any change, and always shows the app as it is.
+
+| File | Job |
+|---|---|
+| `frontend/demo/demo.spec.ts` | The demo: a browser test that uploads the sample data, asks a question, checks the answer, and opens the agent's steps |
+| `frontend/demo/recording.ts` | Records the page as a series of frames, with the time of each |
+| `frontend/playwright.demo.config.ts` | Starts the web UI for the demo, with the real API or the fake one |
+| `scripts/record-demo.sh` | Starts the API, runs the demo, and turns the frames into a GIF and a video (`make demo`) |
+| `.github/workflows/demo.yml` | Records the demo on GitHub with the real model when you press "Run workflow", and puts the GIF on a new branch for review |
+| `.github/workflows/ci.yml`, job "Demo recording" | Records the same demo with the fake API on every pull request: no key, no cost |
+
+### The big idea: a demo that is also a test
+
+You could record your screen by hand. That works once. Then the web UI changes,
+the GIF in the README shows an app that no longer exists, and nobody notices.
+
+So the demo is a Playwright test, like the browser tests of Lesson 4. It clicks
+Upload CSV, types the question and presses Enter, as a person would. And
+because it is a test, it also checks that the demo went as planned:
+
+- before anything is recorded, that the agent can answer at all (the API has a
+  key);
+- that the agent answered. An error, or an answer that a guardrail withheld,
+  fails the test;
+- that Plotly drew every chart;
+- that the page logged no error, the same check as in every browser test.
+
+If a check fails, there is no GIF, so a bad recording can't reach the README.
+
+How does a program know that the agent answered? The text of an answer varies,
+and so does the text of an error. So the page got one small change: each
+question's `<li>` now carries `data-status`, which is `running`, `answered`,
+`failed` or `stopped`. It is the same state that React uses to draw the
+question. Tests read it, and people never see it.
+
+CI runs the same demo on every pull request, with the fake API from Lesson 4 in
+place of the real model. This *dry run* costs nothing. If a change to the web UI
+breaks the demo (a renamed button, say), CI fails on that pull request, not
+weeks later when someone presses Run and pays for a question. The dry run's GIF
+is kept with the run for a week, so a reviewer can see what the change looks
+like.
+
+### Frames, not a video
+
+Playwright can record a video of a test, but its videos are made for
+debugging: 800 pixels wide by default, and compressed hard, so text is hard to
+read. A README needs sharp text. So `recording.ts` uses Playwright's
+*screencast* instead: Chromium sends a JPEG of the page every time the page
+changes, with the time it was painted.
+
+```typescript
+await page.screencast.start({
+  size: SCREEN, // 1280 x 800 pixels: a laptop screen
+  quality: QUALITY, // JPEG quality 90, so that text stays sharp
+  onFrame: ({ data, timestamp }) => {
+    recording.#keep(data, timestamp); // write the JPEG, and remember when
+  },
+});
+```
+
+A page that doesn't change sends no frames, so a pause costs nothing. At the
+end, the recording writes `frames.txt` for ffmpeg's *concat demuxer*, which
+reads a list of files: every frame, and how long it stays on screen, which is
+until the next frame came.
+
+```
+ffconcat version 1.0
+file 'frames/00000.jpg'
+duration 1.052
+file 'frames/00001.jpg'
+duration 0.017
+```
+
+The same list makes the wait shorter. With the real model, the agent may work
+for half a minute, and few people watch a GIF for that long. The test knows
+when it sent the question and when the answer came, and the frames in between
+get shorter durations: that stretch plays in about 12 seconds, but never more
+than 4 times faster than it happened. Everything else plays at its real speed.
+The run's summary says how long the agent really took and how much faster the
+GIF plays it, and the README says so under the GIF. A demo shouldn't pretend
+that the agent is faster than it is.
+
+### A GIF small enough for the README
+
+A GIF stores every frame as a picture with at most 256 colors. Made without
+care, half a minute of a 1280 x 800 page would take tens of megabytes.
+`record-demo.sh` keeps it small in three ways:
+
+1. **Two passes.** ffmpeg's `palettegen` looks at all the frames and picks the
+   256 colors that matter most. Then `paletteuse` draws each frame with them. A
+   user interface is mostly flat colors, so 256 is plenty. `dither=none` keeps
+   flat areas flat: *dithering* mixes dots of two colors to fake a third, which
+   suits photos but makes text noisy and the file bigger.
+2. **Only what changed.** `diff_mode=rectangle` stores only the rectangle of a
+   frame that changed since the frame before. When a word appears, only that
+   word is stored.
+3. **A budget.** The script tries 1024 pixels wide at 10 frames a second first,
+   then smaller settings, and keeps the first GIF that fits in 3 MB. Half a
+   minute with the scripted model came to about 1.1 MB.
+
+The repository has a limit of its own: a pre-commit hook refuses files larger
+than 1 MB, so that nobody commits a big file by mistake. The demo GIF gets the
+one exception, written down in `.pre-commit-config.yaml`: `docs/demo.gif` may
+have up to 3 MB, the script's budget. The budget matters, because git keeps
+every version of a file forever, and each new recording makes every clone of
+the repository bigger.
+
+The script also makes an MP4 video, which is sharper and smaller than the GIF,
+to share elsewhere. The README uses the GIF, because a GIF plays wherever an
+image can be shown.
+
+### Two jobs: the key can't push, and the push has no key
+
+The Demo workflow needs the API key, to ask the real model. And it should put
+the new GIF where you can review it, which means pushing a branch. One job
+could do both. It doesn't, and here is why.
+
+In March 2025, attackers changed a popular GitHub Action,
+`tj-actions/changed-files`. The new code read the memory of the runner's own
+program, where GitHub keeps a job's secrets, and printed the secrets into the
+job's log. Any code that runs in a job could do the same: an action, a
+package, a test. Our recording job runs a lot of other people's code: hundreds
+of npm and Python packages, Chromium and ffmpeg.
+
+So the workflow has two jobs:
+
+| | `record` | `publish` |
+|---|---|---|
+| Has the API key | Yes | No |
+| May push | No (`contents: read`) | Yes (`contents: write`) |
+| Runs | The app, the npm and Python packages, Chromium, ffmpeg | Only `gh`, `jq` and the shell, which come with the runner |
+
+If a package in `record` were malicious, it could steal the key, which you can
+revoke in a minute ([SECURITY.md](SECURITY.md#if-a-key-leaks)), but it couldn't
+push anything. And `publish` runs no code from the repository or from any
+package, so nothing in it is after its token. The GIF travels from one job to
+the other as an *artifact* of the run, and `publish` checks that it is a GIF,
+and not too big, before it uses it.
+
+Inside `record`, the key reaches only the step that records, and
+`record-demo.sh` hands it on to the API alone: it starts the API, then removes
+the key from its own environment before it starts the web UI and Chromium. The
+same rule as everywhere in this project: each part gets only what it needs.
+
+### A commit without git
+
+`publish` doesn't check out the code, and doesn't run `git push`. It makes the
+commit with GitHub's API, in the four steps that git takes inside:
+
+1. a **blob**: the bytes of the GIF, sent as base64 text;
+2. a **tree**: the list of files of the new commit. Here it is "the tree of the
+   commit that was recorded, with `docs/demo.gif` replaced by this blob";
+3. a **commit**: a tree, the commit before it (its *parent*), and a message;
+4. a **ref**: the new branch, `demo/run-<number>-<attempt>`, which points at
+   the commit.
+
+No credentials are written to disk, and nothing reaches `main` on its own: the
+run's summary has a link that opens a pull request from the new branch. You
+look at the GIF there, and merge it like any other change.
+
+### What it costs
+
+A recording asks the real model one question, the same as asking it in the
+app. If the first try fails, Playwright tries once more, and that costs a
+second question. The dry runs in CI use the fake API and cost nothing.
+
+### Try it
+
+With the fake API, as CI does, without a key (you need ffmpeg: `brew install
+ffmpeg` on macOS, `sudo apt-get install ffmpeg` on Ubuntu):
+
+```bash
+make web-setup
+cd frontend && npx playwright install chromium && npm run build && cd ..
+scripts/record-demo.sh --fake       # then open artifacts/demo/demo.gif
+```
+
+With the real model, with your key in `.env`:
+
+```bash
+make demo
+DEMO_QUESTION="Show the monthly revenue as a line chart." make demo
+```
+
+On GitHub, the Demo workflow uses the `ANTHROPIC_API_KEY` secret of the
+`evaluation` environment, the same one as the Evaluate workflow (part 3 shows
+how to add it and protect it). Press Actions, then Demo, then Run workflow; you
+can change the question there. When the run is done, its summary shows the
+answer, and a link to open a pull request with the new GIF.
+
+### Exercises
+
+1. **Break the demo.** In `frontend/src/components/DatasetPanel.tsx`, rename
+   the Upload CSV button to "Add CSV". Build, and run
+   `scripts/record-demo.sh --fake`. Which line of `demo.spec.ts` fails, and
+   what does the error say? Which other tests fail too? Put the name back.
+2. **Count the frames.** After a dry run, count the files in
+   `artifacts/demo/frames/`, and read the durations in `frames.txt`. Which part
+   of the demo has the most frames, and which the fewest? Why do some frames
+   stay on screen for seconds?
+3. **Squeeze the budget.** Set `max_kb=400` in `scripts/record-demo.sh` and
+   run a dry run. Which setting does the script choose, and how does the GIF
+   look? Set it back.
+4. **The demo in dark mode.** In `demo.spec.ts`, call
+   `await page.emulateMedia({ colorScheme: "dark" })` before `openApp(page)`,
+   and run a dry run. Is the dark GIF bigger or smaller than the light one?
+   Why might that be?
+5. **Why two jobs?** Write down what a malicious npm package could do if the
+   Demo workflow were one job with both the key and `contents: write`, and
+   what it can do now.
+
+### Words to know
+
+- **Demo GIF:** a short animation of the app at work, usually at the top of a
+  README.
+- **Dry run:** the same steps, with a stand-in that costs nothing, to check
+  that the real run would work.
+- **Screencast:** frames that the browser sends as the page changes, here as
+  JPEG pictures.
+- **Frame:** one picture of a recording. Frames per second say how many are
+  shown each second.
+- **Palette:** the colors that a GIF may use, 256 at most.
+- **Dithering:** mixing dots of the palette's colors to fake colors that it
+  doesn't have.
+- **Artifact:** a file that a workflow run keeps, for its other jobs or for
+  people to download.
+- **Blob, tree, commit, ref:** what git stores inside: a file's bytes, a list
+  of files, a snapshot with its parent and message, and a name (such as a
+  branch) that points at a commit.
+- **Supply-chain attack:** an attack through someone else's code that you use,
+  such as a package or an action, instead of through your own.
+
+---
+
+*That completes step 4. The README shows the GIF once the Demo workflow has run.*

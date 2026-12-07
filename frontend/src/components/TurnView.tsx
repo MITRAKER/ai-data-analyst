@@ -5,10 +5,14 @@ import { Markdown } from "@/lib/markdown";
 
 import styles from "./ConversationView.module.css";
 
-/** One question: the agent's steps, then its answer and charts. */
+/**
+ * One question: the agent's steps, then its answer and charts. `data-status`
+ * says how far it got (running, answered, failed or stopped), for tools that
+ * read the page, such as the demo recording (demo/demo.spec.ts).
+ */
 export function TurnView({ turn }: { turn: Turn }) {
   return (
-    <li className={styles.turn}>
+    <li className={styles.turn} data-status={turn.status}>
       <p className={styles.question}>{turn.question}</p>
       <StepList steps={turn.steps} running={turn.status === "running"} />
       <div aria-live="polite">

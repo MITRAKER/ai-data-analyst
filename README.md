@@ -252,6 +252,27 @@ press "Run workflow" in the Actions tab; it needs the `ANTHROPIC_API_KEY`
 secret, best kept in a protected environment. See
 [backend/evals/README.md](backend/evals/README.md).
 
+### Recording the demo
+
+A browser test records the demo GIF (`frontend/demo/demo.spec.ts`). It uploads
+the sample data, types a question, and opens the agent's steps once the answer
+is there. It is a test, so it fails, and makes no GIF, unless the agent
+answered and drew its chart. The part where the agent works plays faster, and
+the run says how much.
+
+```bash
+make demo                          # with the real model: needs your API key, spends one question's tokens
+scripts/record-demo.sh --fake      # with the fake API of the browser tests: no key, no cost
+```
+
+Both write `artifacts/demo/demo.gif` (at most 3 MB), an MP4 video and the
+answer, and need ffmpeg. CI records the demo with the fake API on every pull
+request, so a change that breaks it fails there. On GitHub, the Demo workflow
+records it with the real model when you press "Run workflow", using the same
+secret as the Evaluate workflow, and puts the GIF on a new branch, ready for a
+pull request. The job that holds the key can't push, and the job that pushes
+never sees the key. LEARNING.md (Lesson 5, part 4) explains why.
+
 ## Tech stack
 
 Python · FastAPI · DuckDB · Postgres (psycopg) · pandas · Claude API (tool use) ·

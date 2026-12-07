@@ -34,6 +34,13 @@ repos:
         # --enforce-all: check every file it is given, not only newly added ones.
         entry: uv run --project backend check-added-large-files --maxkb=1024 --enforce-all
         language: system
+        exclude: ^docs/demo\.gif$
+      - id: check-demo-gif-size
+        name: the demo GIF is at most 3 MB
+        # The README's demo (scripts/record-demo.sh keeps it within this limit).
+        entry: uv run --project backend check-added-large-files --maxkb=3072 --enforce-all
+        language: system
+        files: ^docs/demo\.gif$
       - id: check-case-conflict
         name: no file names that differ only in case
         entry: uv run --project backend check-case-conflict

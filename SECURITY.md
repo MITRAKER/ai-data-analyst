@@ -431,7 +431,10 @@ privately, as described in [Reporting a vulnerability](#reporting-a-vulnerabilit
   script injection or tokens with too many permissions, before each commit and
   in CI.
 - **Least privilege in CI.** Every workflow gives its token only the permissions
-  it needs, mostly read-only. The workflows use only GitHub's own actions;
+  it needs, mostly read-only. The Demo workflow splits its work in two: the job
+  that holds the API key may only read, and the job that pushes the new GIF to
+  a branch never sees the key and runs no code from the repository or from a
+  package. The workflows use only GitHub's own actions;
   everything else is plain shell commands. To build the image for ARM computers,
   the release job also runs Docker's own build tools from container images:
   BuildKit, and the QEMU installer `tonistiigi/binfmt`, which needs full rights

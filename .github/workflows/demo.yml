@@ -1,0 +1,161 @@
+# Records the demo GIF for the README: the web UI in a real browser, answering
+# a question about the sample data with the real model. It needs the
+# ANTHROPIC_API_KEY secret and spends the tokens of one question, so it never
+# runs by itself: someone with write access starts it from the Actions tab
+# ("Run workflow"). LEARNING.md (Lesson 5, part 4) explains how it works.
+#
+# Two jobs, so that no machine has both the API key and the right to push:
+#   1. "record" has the key, and may only read the code. It records the demo
+#      (scripts/record-demo.sh) and keeps the GIF, a video and the answer.
+#   2. "publish" never sees the key. It may push, and runs no code from the
+#      repository or from any package: it puts the GIF on a new branch,
+#      demo/run-<number>-<attempt>, for a person to review in a pull request.
+name: Demo
+
+on:
+  workflow_dispatch:
+    inputs:
+      question:
+        description: The question to ask (at most 200 characters)
+        type: string
+        default: Which region's revenue fell the most from Q3 to Q4? Show it in a chart.
+
+# Least privilege: the jobs may read the code. The job that pushes asks for more below.
+permissions:
+  contents: read
+
+# One recording at a time.
+concurrency:
+  group: demo
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # The exact versions in backend/uv.lock, and the Python that setup-python
+  # installed (as in ci.yml).
+  UV_LOCKED: "1"
+  UV_PYTHON_DOWNLOADS: never
+
+jobs:
+  record:
+    name: Record the app answering a question
+    runs-on: ubuntu-latest
+    # The environment that holds the API key, as for the Evaluate workflow.
+    # Protect it: allow only the main branch under "Deployment branches and
+    # tags" (Settings, Environments, evaluation).
+    environment: evaluation
+    # Setting up takes about five minutes, the recording one or two.
+    timeout-minutes: 30
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Python, uv and the dependencies
+        uses: $/.github/actions/setup-backend
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: frontend/.nvmrc
+          package-manager-cache: false
+      # frontend/.npmrc turns off the packages' install scripts, so no package
+      # runs code when it is installed, here on the machine with the API key too.
+      - name: Install the web UI's packages
+        working-directory: frontend
+        run: npm ci
+      - name: Install Chromium and ffmpeg
+        working-directory: frontend
+        run: |
+          npx playwright install --with-deps chromium
+          sudo apt-get install --yes --no-install-recommends ffmpeg
+      - name: Build the web UI
+        working-directory: frontend
+        run: npm run build
+      # The key reaches only this step, and the script passes it on to the API
+      # alone. The question reaches it as an environment variable, never
+      # written into the script itself, so it can't inject a shell command.
+      - name: Record the demo
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          DEMO_QUESTION: ${{ inputs.question }}
+        run: scripts/record-demo.sh
+      - name: Add the answer to the run summary
+        if: ${{ success() }}
+        run: cat artifacts/demo/answer.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the recording
+        uses: actions/upload-artifact@v7
+        with:
+          name: demo
+          path: |
+            artifacts/demo/demo.gif
+            artifacts/demo/demo.mp4
+            artifacts/demo/answer.md
+          if-no-files-found: error
+          retention-days: 30
+      # After a failure: the screenshot of the page when the recording stopped.
+      - name: Keep the screenshot of a failed recording
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: demo-failure
+          path: frontend/test-results/demo/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  publish:
+    name: Put the GIF on a branch for review
+    needs: record
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read # download the recording from this run
+      contents: write # push the new branch
+    steps:
+      # gh is GitHub's command-line tool. It is already installed on the runner.
+      - name: Download the recording
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh run download "$GITHUB_RUN_ID" --name demo --dir demo
+      # scripts/record-demo.sh keeps it at most 3 MB, the limit that
+      # .pre-commit-config.yaml checks for docs/demo.gif.
+      - name: Check the GIF
+        run: |
+          if [ "$(head -c 6 demo/demo.gif)" != "GIF89a" ]; then
+            echo "::error::demo.gif is not a GIF."
+            exit 1
+          fi
+          size_kb=$(($(wc -c <demo/demo.gif) / 1024))
+          if [ "$size_kb" -gt 3072 ]; then
+            echo "::error::demo.gif has $size_kb kB, more than 3072."
+            exit 1
+          fi
+      # The commit is made with GitHub's API (git/blobs, trees, commits and
+      # refs), so there is no git push, and no credentials are written to disk.
+      # It changes only docs/demo.gif, on top of the commit that was recorded.
+      - name: Commit the GIF to a new branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: demo/run-${{ github.run_number }}-${{ github.run_attempt }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY/git"
+          base64 --wrap=0 demo/demo.gif | jq --raw-input '{content: ., encoding: "base64"}' >blob.json
+          blob="$(gh api --method POST "$api/blobs" --input blob.json --jq .sha)"
+          base="$(gh api "$api/commits/$GITHUB_SHA" --jq .tree.sha)"
+          jq --null-input --arg base "$base" --arg blob "$blob" \
+            '{base_tree: $base, tree: [{path: "docs/demo.gif", mode: "100644", type: "blob", sha: $blob}]}' >tree.json
+          tree="$(gh api --method POST "$api/trees" --input tree.json --jq .sha)"
+          jq --null-input --arg tree "$tree" --arg parent "$GITHUB_SHA" \
+            --arg message "docs: record the demo GIF (Demo run $GITHUB_RUN_NUMBER)" \
+            '{message: $message, tree: $tree, parents: [$parent]}' >commit.json
+          commit="$(gh api --method POST "$api/commits" --input commit.json --jq .sha)"
+          gh api --method POST "$api/refs" -f ref="refs/heads/$BRANCH" -f sha="$commit" >/dev/null
+          compare="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$GITHUB_REF_NAME...$BRANCH?expand=1"
+          {
+            echo "### The new GIF is on the branch $BRANCH"
+            echo
+            echo "[Open a pull request]($compare) to review it, and to put it in the README."
+          } >>"$GITHUB_STEP_SUMMARY"
