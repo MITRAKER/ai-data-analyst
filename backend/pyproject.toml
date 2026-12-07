@@ -22,8 +22,8 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "anthropic>=2.12.0",
-    "certifi>=2026.10.23",
+    "anthropic>=2.14.0",
+    "certifi>=2026.11.20",
     "duckdb>=2.0.1",
     "fastapi>=0.165.0",
     "numpy>=2.5",
@@ -45,7 +45,7 @@ ai-analyst = "app.cli:main"
 [dependency-groups]
 dev = [
     "basedpyright>=1.40.2",
-    "check-jsonschema>=0.39", # pre-commit: validates the GitHub Actions and Dependabot files
+    "check-jsonschema>=0.40.0", # pre-commit: validates the GitHub Actions and Dependabot files
     "detect-secrets>=1.5", # pre-commit: blocks commits that contain keys or passwords
     "httpx2>=2.16",
     "mypy>=2.4",
