@@ -322,6 +322,18 @@ def test_a_claim_knows_its_sign_and_what_its_sentence_says() -> None:
     assert numeric_claims("It fell 2%, after it rose 3%.")[0].direction == 0
 
 
+def test_signs_are_read_where_the_guard_reads_them() -> None:
+    # The Unicode minus sign, a minus before a currency symbol or code, and a
+    # minus in bold of its own all make a negative claim, as for the guard.
+    text = "South changed by \u221263.29%, North by -$5, East by **\u2212**$2 and West by -USD 7."
+    assert numeric_claims(text) == (
+        Claim(Decimal("-63.29"), percent=True, signed=True),
+        Claim(Decimal(-5), percent=False, signed=True),
+        Claim(Decimal(-2), percent=False, signed=True),
+        Claim(Decimal(-7), percent=False, signed=True),
+    )
+
+
 def test_numbers_out_of_range_are_not_claims() -> None:
     assert numeric_claims(f"{'9' * 70} and 1e999 and 5") == (Claim(Decimal(5), percent=False),)
 
@@ -654,16 +666,27 @@ def test_the_guard_runs_before_the_grader(keys: dict[str, AnswerKey]) -> None:
 
 
 @pytest.mark.parametrize(
-    ("sql", "outcome"),
+    ("sql", "change", "outcome"),
     [
-        # The key's own query returns the change with its sign (-0.632869...).
-        (CHANGE_SQL, "blocked"),
-        # A query that returns the fall as a positive number (0.632869...).
-        (FALL_SQL, "correct"),
+        # "fell by" is a fall, so it may match the change with its sign
+        # (-0.632869..., what the key's own query returns) or the fall as a
+        # positive number (0.632869...).
+        (CHANGE_SQL, "fell by 63.286925%", "correct"),
+        (FALL_SQL, "fell by 63.286925%", "correct"),
+        # "rose by" must match a positive value. The guard withholds it over
+        # the change, but can't tell a rise from a fall returned as a positive
+        # number, so there the grader catches it.
+        (CHANGE_SQL, "rose by 63.286925%", "blocked"),
+        (FALL_SQL, "rose by 63.286925%", "wrong"),
+        # A minus, in any of its forms, must match a negative value.
+        (CHANGE_SQL, "changed by \u221263.286925%", "correct"),
+        (FALL_SQL, "changed by \u221263.286925%", "blocked"),
     ],
 )
-def test_fell_by_counts_only_after_a_query_that_returned_the_fall(sql: str, outcome: str) -> None:
-    llm = ScriptedLLM([query(sql), model_text("South's revenue fell by 63.286925% from Q3 to Q4.")])
+def test_a_change_counts_only_in_the_direction_that_a_query_returned(
+    sql: str, change: str, outcome: str
+) -> None:
+    llm = ScriptedLLM([query(sql), model_text(f"South's revenue {change} from Q3 to Q4.")])
     report = run_eval(llm, select_cases(("south_q4_change",)), 1, io.StringIO())
     assert report["results"][0]["trials"][0]["outcome"] == outcome
 

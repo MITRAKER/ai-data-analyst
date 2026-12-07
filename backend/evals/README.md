@@ -75,16 +75,19 @@ answer on the sample data, and the kind of grader for the reply:
   stand-in figure, such as a margin without costs, instead of saying what is
   missing.
 
-The graders read numbers with the grounding guard's own parser
-(`app/agent/grounding.py`). In a run, though, the guard checks the answer
-first, and it passes only a value that a query returned: exact, or correctly
-rounded to at least two decimals, with its sign. So the tolerance mostly
-absorbs grounded values from slightly different queries, such as 2,048,350.01
-(revenue worked out from price, quantity and discount) for 2,048,349.76. An
-abbreviated amount such as "$2.05 million" ends `blocked`, not correct, and
-"fell by 63.29%" counts only when the agent's query returned the fall as a
-positive number. And the guard withholds only numbers that no query returned:
-a stand-in that a query computed reaches the grader.
+The graders read numbers with the grounding guard's own parser, after the
+guard's own steps (`app/agent/grounding.py`), so a minus counts wherever the
+guard reads one, as in "−63.29%" or "-$5". In a run, though, the guard checks
+the answer first, and it passes only a value that a query returned: exact, or
+correctly rounded to at least two decimals, with its sign. So the tolerance
+mostly absorbs grounded values from slightly different queries, such as
+2,048,350.01 (revenue worked out from price, quantity and discount) for
+2,048,349.76. An abbreviated amount such as "$2.05 million" ends `blocked`,
+not correct. "fell by 63.29%" counts whether the agent's query returned the
+change with its sign (-0.6329) or the fall as a positive number, because the
+guard lets words attached to an amount say that it fell, but "rose by 63.29%"
+over a change of -0.6329 ends `blocked`. And the guard withholds only numbers
+that no query returned: a stand-in that a query computed reaches the grader.
 
 Every answer key is computed before the first question is sent. A key query
 that returns the wrong shape, isn't sorted the way its case picks, or has a tie
