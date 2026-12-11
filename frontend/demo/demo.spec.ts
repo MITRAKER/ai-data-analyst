@@ -91,11 +91,13 @@ async function openApp(page: Page): Promise<void> {
   ).toBeVisible();
 }
 
-/** Upload the CSV file with the Upload CSV button, as a person would. */
+/** Click the visible CSV/TSV upload label before setting the sample file. */
 async function uploadSample(page: Page, file: string): Promise<void> {
-  const chooser = page.waitForEvent("filechooser");
-  await page.getByText("Upload CSV", { exact: true }).click();
-  await (await chooser).setFiles(file);
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    page.getByText("Upload CSV / TSV", { exact: true }).click(),
+  ]);
+  await chooser.setFiles(file);
   await expect(page.getByRole("region", { name: "Details of sample_sales" })).toBeVisible();
   await page.waitForTimeout(PAUSE.long);
 }
