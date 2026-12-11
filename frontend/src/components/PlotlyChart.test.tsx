@@ -1,5 +1,7 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import Plotly from "plotly.js-cartesian-dist-min";
+import Plotly3D from "plotly.js-strict-dist-min";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -16,21 +18,44 @@ vi.mock("plotly.js-cartesian-dist-min", () => ({
   default: { react: vi.fn(() => Promise.resolve()), purge: vi.fn() },
 }));
 
+vi.mock("plotly.js-strict-dist-min", () => ({
+  default: {
+    react: vi.fn((element: HTMLElement) => {
+      element.append(document.createElement("canvas"));
+      return Promise.resolve(element);
+    }),
+    purge: vi.fn(),
+  },
+}));
+
+const THREE_METRICS: Chart = {
+  data: [{ type: "scatter3d", mode: "markers", x: [1, 2], y: [3, 4], z: [5, 6] }],
+  layout: {
+    title: { text: "Campaign metrics" },
+    scene: {
+      xaxis: { title: { text: "Spend" } },
+      yaxis: { title: { text: "Attributed revenue" } },
+      zaxis: { title: { text: "Total revenue" } },
+    },
+  },
+};
+
 describe("PlotlyChart", () => {
   it("draws the chart with Plotly, and removes it when it goes away", async () => {
     const { unmount } = render(<PlotlyChart chart={CHART} />);
-    const box = screen.getByRole("figure", { name: "Revenue by region" });
+    const figure = screen.getByRole("figure", { name: "Revenue by region" });
+    expect(within(figure).queryByRole("group", { name: "Chart view" })).toBeNull();
     await vi.waitFor(() => {
       expect(Plotly.react).toHaveBeenCalledWith(
-        box,
+        expect.any(HTMLDivElement),
         CHART.data,
-        expect.objectContaining({ title: CHART.layout.title, colorway: COLORS }),
+        expect.objectContaining({ colorway: COLORS }),
         expect.objectContaining({ displaylogo: false }),
       );
     });
     unmount();
     await vi.waitFor(() => {
-      expect(Plotly.purge).toHaveBeenCalledWith(box);
+      expect(Plotly.purge).toHaveBeenCalledWith(expect.any(HTMLDivElement));
     });
   });
 
@@ -38,6 +63,36 @@ describe("PlotlyChart", () => {
     vi.mocked(Plotly.react).mockRejectedValueOnce(new Error("bad figure"));
     render(<PlotlyChart chart={CHART} />);
     expect(await screen.findByText("The chart could not be drawn.")).toBeInTheDocument();
+  });
+
+  it("projects the third metric in 2D and uses the same measured coordinates in 3D", async () => {
+    const user = userEvent.setup();
+    render(<PlotlyChart chart={THREE_METRICS} />);
+    const two = screen.getByRole("button", { name: "2D", pressed: true });
+    await vi.waitFor(() => {
+      const call = vi.mocked(Plotly.react).mock.lastCall;
+      expect(call?.[1][0]).toHaveProperty("type", "scatter");
+      expect(call?.[1][0]).toHaveProperty("marker.color", [5, 6]);
+      expect(call?.[2]).toHaveProperty("coloraxis.colorbar.title.text", "Total revenue");
+    });
+    await user.click(screen.getByRole("button", { name: "3D" }));
+    await vi.waitFor(() => {
+      const call = vi.mocked(Plotly3D.react).mock.lastCall;
+      expect(call?.[1]).toEqual(THREE_METRICS.data);
+      expect(call?.[2]).toHaveProperty("scene.zaxis.title.text", "Total revenue");
+    });
+    await user.click(two);
+    expect(two).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("lets the user return to 2D if 3D rendering fails", async () => {
+    vi.mocked(Plotly3D.react).mockImplementationOnce((element) => Promise.resolve(element));
+    const user = userEvent.setup();
+    render(<PlotlyChart chart={THREE_METRICS} />);
+    await user.click(screen.getByRole("button", { name: "3D" }));
+    expect(await screen.findByText(/3D is unavailable/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "2D" }));
+    expect(screen.queryByText(/3D is unavailable/)).toBeNull();
   });
 });
 
@@ -76,13 +131,9 @@ describe("escapeChartText", () => {
 
   it("is what Plotly draws", async () => {
     render(<PlotlyChart chart={CRAFTED} />);
+    expect(screen.getByRole("heading", { name: "<b>Revenue</b> by team" })).toBeInTheDocument();
     await vi.waitFor(() => {
-      expect(Plotly.react).toHaveBeenCalledWith(
-        expect.anything(),
-        escapeChartText(CRAFTED).data,
-        expect.objectContaining({ title: { text: "&lt;b&gt;Revenue&lt;/b&gt; by team" } }),
-        expect.anything(),
-      );
+      expect(vi.mocked(Plotly.react).mock.lastCall?.[1]).toEqual(escapeChartText(CRAFTED).data);
     });
   });
 });

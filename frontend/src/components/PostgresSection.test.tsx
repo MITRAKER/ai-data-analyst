@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -83,12 +83,17 @@ describe("the Postgres section", () => {
     expect(within(section()).queryByRole("button")).toBeNull();
   });
 
-  it("shows the settings: how the connection is protected, and which tables", async () => {
+  it("keeps the raw Postgres settings inside Details", async () => {
     withPostgres([]);
     render(<AnalystApp />);
-    expect(await within(section()).findByText("TLS, certificate checked")).toBeInTheDocument();
+    expect(await within(section()).findByText("Ready to import.")).toBeVisible();
+    expect(within(section()).getByText("TLS, certificate checked")).not.toBeVisible();
+    expect(
+      within(section()).getByText("Tables: public.orders, public.customers"),
+    ).not.toBeVisible();
+    await userEvent.setup().click(within(section()).getByText("Details"));
+    expect(within(section()).getByText("TLS, certificate checked")).toBeVisible();
     expect(within(section()).getByText("Tables: public.orders, public.customers")).toBeVisible();
-    expect(within(section()).getByText("No import since the server started.")).toBeVisible();
     expect(within(section()).getByRole("button", { name: "Import" })).toBeEnabled();
   });
 
@@ -98,15 +103,16 @@ describe("the Postgres section", () => {
   ])("warns when TLS is %s", async (tls, warning) => {
     withPostgres([], {}, { ...SETTINGS, tls });
     render(<AnalystApp />);
-    expect(await within(section()).findByText(warning)).toBeInTheDocument();
+    expect(await within(section()).findByText(warning)).toBeVisible();
   });
 
   it("names the schemas, when the tables aren't listed", async () => {
     withPostgres([], {}, { ...SETTINGS, tables: [], schemas: ["public", "shop"] });
     render(<AnalystApp />);
+    await userEvent.setup().click(await within(section()).findByText("Details"));
     expect(
-      await within(section()).findByText("Tables: the tables of trusted owners in public, shop"),
-    ).toBeInTheDocument();
+      within(section()).getByText("Tables: the tables of trusted owners in public, shop"),
+    ).toBeVisible();
   });
 
   it("imports the tables, and lists their snapshots", async () => {
@@ -116,19 +122,23 @@ describe("the Postgres section", () => {
     render(<AnalystApp />);
     const user = userEvent.setup();
     await user.click(await within(section()).findByRole("button", { name: "Import" }));
-    expect(within(section()).getByText("Importing… This can take a few minutes.")).toBeVisible();
+    expect(within(section()).getByText("Importing…")).toBeVisible();
     expect(within(section()).getByRole("button", { name: "Import" })).toBeDisabled();
 
     names.push("pg_customers", "pg_orders");
     await imports.answer(0, json(IMPORT));
     expect(within(section()).getByText("Imported 2 tables.")).toBeVisible();
-    expect(
-      within(section()).getByText("Last import: 2026-12-05 08:30 UTC, 2 tables."),
-    ).toBeVisible();
     // The list shows the snapshots, marked as coming from Postgres.
     const orders = await screen.findByRole("button", { name: "pg_orders Postgres" });
     expect(screen.getByRole("button", { name: "sales" })).toBeInTheDocument();
-    expect(within(section()).getByRole("button", { name: "Refresh" })).toBeEnabled();
+    expect(within(section()).getByRole("button", { name: "Refresh" })).toBeDisabled();
+    expect(
+      within(section()).getByText("Last import: 2026-12-05 08:30 UTC, 2 tables."),
+    ).not.toBeVisible();
+    await user.click(within(section()).getByText("Details"));
+    expect(
+      within(section()).getByText("Last import: 2026-12-05 08:30 UTC, 2 tables."),
+    ).toBeVisible();
     expect(within(section()).getByRole("button", { name: "Remove snapshots" })).toBeEnabled();
     // The import sends nothing: the server knows which tables to import.
     const sent = fetch.mock.calls.find(([url]) => url === "/api/postgres/import");
@@ -140,30 +150,73 @@ describe("the Postgres section", () => {
     expect(within(details).getByText(NOTE)).toBeVisible();
   });
 
-  it("shows why an import failed, and clears the error when the next one works", async () => {
-    let attempts = 0;
-    withPostgres([], {
-      "POST /api/postgres/import": () => {
-        attempts += 1;
-        return attempts === 1
-          ? json({ detail: "Postgres refused the login of POSTGRES_URL." }, 502)
-          : json({ ...IMPORT, tables: IMPORT.tables.slice(1), removed: ["pg_old"] });
-      },
-    });
-    render(<AnalystApp />);
-    const user = userEvent.setup();
-    await user.click(await within(section()).findByRole("button", { name: "Import" }));
-    expect(await within(section()).findByRole("alert")).toHaveTextContent(
-      "Postgres refused the login of POSTGRES_URL.",
-    );
-    expect(within(section()).getByText("No import since the server started.")).toBeVisible();
+  it.each([
+    [502, "Postgres refused the login of POSTGRES_URL."],
+    [409, "There is already a dataset with that name."],
+  ])(
+    "shows why an import failed (%s), and clears the error after a successful retry",
+    async (status, detail) => {
+      let attempts = 0;
+      withPostgres([], {
+        "POST /api/postgres/import": () => {
+          attempts += 1;
+          return attempts === 1
+            ? json({ detail }, status)
+            : json({ ...IMPORT, tables: IMPORT.tables.slice(1), removed: ["pg_old"] });
+        },
+      });
+      render(<AnalystApp />);
+      const user = userEvent.setup();
+      await user.click(await within(section()).findByRole("button", { name: "Import" }));
+      expect(await within(section()).findByRole("alert")).toHaveTextContent(detail);
 
-    await user.click(within(section()).getByRole("button", { name: "Import" }));
-    expect(
-      await within(section()).findByText("Imported 1 table. Removed 1 older snapshot."),
-    ).toBeVisible();
-    expect(within(section()).queryByRole("alert")).toBeNull();
-  });
+      await user.click(within(section()).getByRole("button", { name: "Import" }));
+      expect(
+        await within(section()).findByText("Imported 1 table. Removed 1 older snapshot."),
+      ).toBeVisible();
+      expect(within(section()).queryByRole("alert")).toBeNull();
+    },
+  );
+
+  it.each([
+    [200, "", "Imported 2 tables.", 15_000],
+    [
+      409,
+      "An import just ended. Try again in 4 seconds.",
+      "Import will be available shortly.",
+      4_500,
+    ],
+    [
+      409,
+      "An import is already running. Try again when it has finished.",
+      "Another import is in progress.",
+      2_000,
+    ],
+  ])(
+    "waits before refreshing again after a %s response (%s)",
+    async (status, detail, notice, wait) => {
+      withPostgres(["pg_orders"], {
+        "POST /api/postgres/import": () => json(status === 200 ? IMPORT : { detail }, status),
+      });
+      render(<AnalystApp />);
+      const refresh = await within(section()).findByRole("button", { name: "Refresh" });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        await act(async () => {
+          fireEvent.click(refresh);
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(within(section()).getByText(notice)).toBeVisible();
+        expect(within(section()).queryByRole("alert")).toBeNull();
+        await act(() => vi.advanceTimersByTimeAsync(wait - 1));
+        expect(refresh).toBeDisabled();
+        await act(() => vi.advanceTimersByTimeAsync(1));
+        expect(refresh).toBeEnabled();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("removes the snapshots, and keeps the uploaded datasets", async () => {
     const names = ["pg_orders", "sales"];
@@ -171,7 +224,8 @@ describe("the Postgres section", () => {
     withPostgres(names, { "DELETE /api/postgres/snapshots": removals.respond });
     render(<AnalystApp />);
     const user = userEvent.setup();
-    await user.click(await within(section()).findByRole("button", { name: "Remove snapshots" }));
+    await user.click(await within(section()).findByText("Details"));
+    await user.click(within(section()).getByRole("button", { name: "Remove snapshots" }));
     expect(within(section()).getByText("Removing the snapshots…")).toBeVisible();
     expect(within(section()).getByRole("button", { name: "Refresh" })).toBeDisabled();
 
@@ -221,6 +275,7 @@ describe("after an import or a removal", () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "sales" }));
     await screen.findByRole("region", { name: "Details of sales" });
+    await user.click(await within(section()).findByText("Details"));
     await user.click(within(section()).getByRole("button", { name: "Remove snapshots" }));
     await within(section()).findByText("Removed 1 snapshot.");
     expect(screen.getByRole("region", { name: "Details of sales" })).toBeVisible();
@@ -277,9 +332,9 @@ describe("in strict mode, a late answer to the first request for the settings", 
       expect(settings.count()).toBe(2);
     });
     await settings.answer(1, json(SETTINGS));
-    expect(within(section()).getByText("TLS, certificate checked")).toBeVisible();
+    expect(within(section()).getByText("Ready to import.")).toBeVisible();
     await settings.answer(0, late);
-    expect(within(section()).getByText("TLS, certificate checked")).toBeVisible();
+    expect(within(section()).getByText("Ready to import.")).toBeVisible();
     expect(within(section()).queryByText(/Old news|POSTGRES_URL/)).toBeNull();
   });
 });

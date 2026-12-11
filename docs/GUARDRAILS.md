@@ -218,6 +218,10 @@ still needs result evidence. For a scoped `query_database` call over one table,
 the parser recognizes simple comparisons in WHERE, conditional SUM, and SUM
 with FILTER. More complex shapes use the ordinary numerical evidence check.
 
+In a scoped analysis, the SQL and chart tools require the query to use a selected
+dataset. The app checks scope first, then asks DuckDB which tables the query
+requires. A standalone calculation cannot supply a result to the evidence ledger.
+
 The check is **numerical execution consistency**, not proof of metric meaning,
 row binding, or causal truth. A model can select the wrong business query,
 attach an observed number to an incorrect label, or call a positive amount a

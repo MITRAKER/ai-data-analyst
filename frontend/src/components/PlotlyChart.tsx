@@ -5,10 +5,10 @@ import { useEffect, useRef, useState } from "react";
 import { isChart, type Chart } from "@/lib/events";
 import { isObject, type JsonObject } from "@/lib/json";
 
-import styles from "./ConversationView.module.css";
+import styles from "./PlotlyChart.module.css";
 
-/** Series colors that read well on light and dark backgrounds. */
-export const COLORS = ["#4c78dd", "#e8833a", "#2fa38f", "#d05c8b", "#8f72d6", "#9a9a2e", "#3f9fd1"];
+/** Report series colors with enough separation on charcoal. */
+export const COLORS = ["#ecca80", "#9bd2b9", "#b9ade5", "#f29e85", "#9ec9ed", "#ded4ac"];
 
 const CONFIG = {
   responsive: true,
@@ -46,48 +46,122 @@ export function escapeChartText(chart: Chart): Chart {
   return copy;
 }
 
-/** The agent's layout, with colors that match the page (light or dark). */
+/** The agent's layout, with colors that match the report card. */
 export function themedLayout(layout: JsonObject, text: string, grid: string): JsonObject {
   const axis = (value: unknown) => ({
     ...(isObject(value) ? value : {}),
     gridcolor: grid,
     zerolinecolor: grid,
-    automargin: true,
   });
+  const { scene } = layout;
   return {
     ...layout,
-    xaxis: axis(layout.xaxis),
-    yaxis: axis(layout.yaxis),
+    ...(isObject(scene)
+      ? {
+          scene: {
+            ...scene,
+            xaxis: axis(scene.xaxis),
+            yaxis: axis(scene.yaxis),
+            zaxis: axis(scene.zaxis),
+          },
+        }
+      : {
+          xaxis: { ...axis(layout.xaxis), automargin: true },
+          yaxis: { ...axis(layout.yaxis), automargin: true },
+        }),
     font: { family: "inherit", color: text },
     colorway: COLORS,
     paper_bgcolor: "rgba(0,0,0,0)",
     plot_bgcolor: "rgba(0,0,0,0)",
-    margin: { t: 56, r: 16, b: 48, l: 56 },
+    margin: { t: 24, r: 16, b: 48, l: 52 },
     autosize: true,
   };
 }
 
-async function draw(element: HTMLElement, chart: Chart): Promise<void> {
-  // Plotly is large, so it is downloaded only when the first chart appears.
-  const { default: Plotly } = await import("plotly.js-cartesian-dist-min");
-  const style = getComputedStyle(element);
-  const safe = escapeChartText(chart);
-  const layout = themedLayout(
-    safe.layout,
-    style.getPropertyValue("--text").trim(),
-    style.getPropertyValue("--border").trim(),
-  );
-  await Plotly.react(element, safe.data, layout, CONFIG);
+/** Keep the same observations in 2D and encode the third measured axis with color. */
+function projectTo2D(chart: Chart): Chart {
+  const { scene, ...layout } = chart.layout;
+  if (!isObject(scene)) {
+    return chart;
+  }
+  const { xaxis, yaxis, zaxis } = scene;
+  const colorTitle =
+    isObject(zaxis) && isObject(zaxis.title) ? zaxis.title : { text: "Third metric" };
+  const data = chart.data.map((trace, index) => {
+    const { z, marker, ...point } = trace;
+    return {
+      ...point,
+      type: "scatter",
+      customdata: z,
+      hovertemplate: "%{x}, %{y} · %{customdata}",
+      marker: {
+        ...(isObject(marker) ? marker : {}),
+        size: 8,
+        color: z,
+        coloraxis: "coloraxis",
+        symbol: index,
+        line: { width: 0.8, color: "#eadfd3" },
+      },
+    };
+  });
+  return {
+    data,
+    layout: {
+      ...layout,
+      xaxis,
+      yaxis,
+      coloraxis: {
+        colorscale: "Viridis",
+        colorbar: { title: colorTitle, thickness: 10, len: 0.8 },
+      },
+    },
+  };
 }
 
-async function erase(element: HTMLElement): Promise<void> {
-  const { default: Plotly } = await import("plotly.js-cartesian-dist-min");
-  Plotly.purge(element);
+type ChartMode = "2D" | "3D";
+
+function loadPlotly(mode: ChartMode) {
+  // The strict 3D bundle works with the production script policy and is only loaded on demand.
+  return mode === "3D"
+    ? import("plotly.js-strict-dist-min")
+    : import("plotly.js-cartesian-dist-min");
 }
 
 /** A chart from the agent, drawn by Plotly in the browser. */
 export function PlotlyChart({ chart }: { chart: Chart }) {
-  const box = useRef<HTMLElement>(null);
+  const [mode, setMode] = useState<ChartMode>("2D");
+  const hasDepth = chart.data.length > 0 && chart.data.every((trace) => trace.type === "scatter3d");
+  const view = hasDepth ? mode : "2D";
+  const title = chartTitle(chart);
+
+  return (
+    <figure className={styles.card} aria-label={title}>
+      <figcaption className={styles.header}>
+        <h3>{title}</h3>
+        {hasDepth && (
+          <div className={styles.modes} role="group" aria-label="Chart view">
+            {(["2D", "3D"] as const).map((choice) => (
+              <button
+                key={choice}
+                type="button"
+                aria-pressed={view === choice}
+                onClick={() => {
+                  setMode(choice);
+                }}
+              >
+                {choice}
+              </button>
+            ))}
+          </div>
+        )}
+      </figcaption>
+      <PlotCanvas key={view} chart={chart} mode={view} project={hasDepth && view === "2D"} />
+    </figure>
+  );
+}
+
+function PlotCanvas({ chart, mode, project }: { chart: Chart; mode: ChartMode; project: boolean }) {
+  const box = useRef<HTMLDivElement>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -96,21 +170,48 @@ export function PlotlyChart({ chart }: { chart: Chart }) {
       return;
     }
     let active = true;
-    draw(element, chart).catch(() => {
-      if (active) {
-        setFailed(true);
-      }
-    });
+    let purge: ((element: HTMLElement) => void) | undefined;
+    void loadPlotly(mode)
+      .then(async ({ default: Plotly }) => {
+        if (!active) {
+          return;
+        }
+        const style = getComputedStyle(element);
+        const safe = escapeChartText(project ? projectTo2D(chart) : chart);
+        const layout = themedLayout(
+          safe.layout,
+          style.getPropertyValue("--plot-text").trim(),
+          style.getPropertyValue("--plot-grid").trim(),
+        );
+        delete layout.title;
+        purge = Plotly.purge;
+        await Plotly.react(element, safe.data, layout, CONFIG);
+        // Plotly handles some WebGL failures internally without rejecting the draw.
+        if (mode === "3D" && element.querySelector("canvas") === null) {
+          throw new Error("The 3D chart has no WebGL canvas.");
+        }
+      })
+      .catch(() => {
+        purge?.(element);
+        purge = undefined;
+        if (active) {
+          setFailed(true);
+        }
+      });
     return () => {
       active = false;
-      void erase(element);
+      purge?.(element);
     };
-  }, [chart]);
+  }, [chart, mode, project]);
 
   if (failed) {
-    return <p className={styles.error}>The chart could not be drawn.</p>;
+    return (
+      <p className={styles.error} role="status">
+        {mode === "3D"
+          ? "3D is unavailable in this browser. Choose 2D to view the data."
+          : "The chart could not be drawn."}
+      </p>
+    );
   }
-  // A figure, not an image: Plotly adds buttons (zoom, download) inside it, and
-  // an image can't contain anything a user can press.
-  return <figure ref={box} className={styles.chart} aria-label={chartTitle(chart)} />;
+  return <div ref={box} className={styles.plot} />;
 }

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 
 import {
+  ApiError,
   getPostgresStatus,
   importPostgres,
   removeSnapshots,
@@ -10,6 +11,14 @@ import {
   type PostgresStatus,
 } from "@/lib/api";
 import { messageOf } from "@/lib/errors";
+
+// Matches COOLDOWN_S in backend/app/postgres.py.
+const IMPORT_COOLDOWN_MS = 15_000;
+
+interface ImportWait {
+  milliseconds: number;
+  message?: string;
+}
 
 export interface Postgres {
   /** The settings and the last import, or null until the server has sent them. */
@@ -19,6 +28,7 @@ export interface Postgres {
   busy: "importing" | "removing" | null;
   /** What the last import or removal did, in a sentence. */
   done: string;
+  importWait: ImportWait | null;
   runImport: () => void;
   remove: () => void;
 }
@@ -35,6 +45,44 @@ export function importSummary(result: ImportResult): string {
   return removed === 0 ? tables : `${tables} Removed ${countOf(removed, "older snapshot")}.`;
 }
 
+function importWaitFor(reason: unknown): ImportWait | null {
+  if (!(reason instanceof ApiError) || reason.status !== 409) {
+    return null;
+  }
+  const delay = /^An import just ended\. Try again in (\d+) seconds\.$/.exec(reason.message);
+  if (delay !== null) {
+    // The server rounds to the nearest second. Allow for that rounding.
+    return {
+      milliseconds: Math.min(IMPORT_COOLDOWN_MS, (Number(delay[1]) + 0.5) * 1_000),
+      message: "Import will be available shortly.",
+    };
+  }
+  if (reason.message === "An import is already running. Try again when it has finished.") {
+    return { milliseconds: 2_000, message: "Another import is in progress." };
+  }
+  return null;
+}
+
+function useImportWait() {
+  const [wait, setWait] = useState<ImportWait | null>(null);
+  useEffect(() => {
+    if (wait === null) {
+      return;
+    }
+    const timeout = setTimeout(() => {
+      setWait(null);
+    }, wait.milliseconds);
+    return () => {
+      clearTimeout(timeout);
+    };
+  }, [wait]);
+  return [wait, setWait] as const;
+}
+
+async function removeAll(): Promise<string> {
+  return `Removed ${countOf((await removeSnapshots()).length, "snapshot")}.`;
+}
+
 /**
  * Importing tables from Postgres: the settings, and the Import and Remove buttons.
  *
@@ -45,6 +93,7 @@ export function usePostgres(onChange: () => void): Postgres {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<Postgres["busy"]>(null);
   const [done, setDone] = useState("");
+  const [importWait, setImportWait] = useImportWait();
 
   useEffect(() => {
     let active = true;
@@ -74,7 +123,12 @@ export function usePostgres(onChange: () => void): Postgres {
       setDone(await work());
       onChange();
     } catch (reason) {
-      setError(messageOf(reason));
+      const wait = kind === "importing" ? importWaitFor(reason) : null;
+      if (wait === null) {
+        setError(messageOf(reason));
+      } else {
+        setImportWait(wait);
+      }
     } finally {
       setBusy(null);
     }
@@ -82,13 +136,10 @@ export function usePostgres(onChange: () => void): Postgres {
 
   async function importTables(): Promise<string> {
     const result = await importPostgres();
+    setImportWait({ milliseconds: IMPORT_COOLDOWN_MS });
     // The settings are there: the Import button needs them.
     setStatus((current) => current && { ...current, lastImport: result });
     return importSummary(result);
-  }
-
-  async function removeAll(): Promise<string> {
-    return `Removed ${countOf((await removeSnapshots()).length, "snapshot")}.`;
   }
 
   return {
@@ -96,6 +147,7 @@ export function usePostgres(onChange: () => void): Postgres {
     error,
     busy,
     done,
+    importWait,
     runImport: () => void run("importing", importTables),
     remove: () => void run("removing", removeAll),
   };

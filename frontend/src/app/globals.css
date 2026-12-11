@@ -1,21 +1,22 @@
 /* Colors, type and spacing for the whole app, in light and dark mode. */
 
 :root {
-  --bg: #f6f7f9;
-  --surface: #ffffff;
-  --surface-muted: #eef1f5;
-  --border: #d9dee6;
-  --text: #1b2230;
-  --text-muted: #5b6677;
-  --accent: #2f5fd0;
+  --bg: #f4f0ec;
+  --surface: #fffdfb;
+  --surface-muted: #ede7e1;
+  --border: #d8cdc5;
+  --text: #2a2527;
+  --text-muted: #675a57;
+  --accent: #874c37;
   --accent-text: #ffffff;
-  --accent-soft: #e6edfb;
+  --accent-soft: #f5e2d6;
   --danger: #b42318;
   --danger-soft: #fdecea;
   --warning-soft: #fff6e0;
   --warning-border: #e8c46a;
-  --code-bg: #f1f3f7;
-  --radius: 10px;
+  --code-bg: #f0eae5;
+  --scroll-thumb: #9a8277;
+  --radius: 12px;
   --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
   color-scheme: light;
@@ -23,20 +24,21 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #11151c;
-    --surface: #181d26;
-    --surface-muted: #202734;
-    --border: #2d3646;
-    --text: #e6e9ef;
-    --text-muted: #9aa5b6;
-    --accent: #7ea2ff;
-    --accent-text: #0d1220;
-    --accent-soft: #1f2a44;
+    --bg: #201d21;
+    --surface: #2d282b;
+    --surface-muted: #363033;
+    --border: #51464a;
+    --text: #f3eae2;
+    --text-muted: #c7b6b2;
+    --accent: #efca93;
+    --accent-text: #2a1c13;
+    --accent-soft: #49382f;
     --danger: #ff8a80;
     --danger-soft: #3a1d1b;
     --warning-soft: #33290f;
     --warning-border: #7a6420;
-    --code-bg: #10141b;
+    --code-bg: #241f23;
+    --scroll-thumb: #8d756c;
     color-scheme: dark;
   }
 }
@@ -47,6 +49,12 @@
   box-sizing: border-box;
 }
 
+/* Keep native scrolling and use the same warm thumb in the panels and result tables. */
+* {
+  scrollbar-color: var(--scroll-thumb) transparent;
+  scrollbar-width: thin;
+}
+
 html,
 body {
   margin: 0;
@@ -54,7 +62,7 @@ body {
 }
 
 body {
-  background: var(--bg);
+  background: radial-gradient(ellipse at 87% 0%, var(--accent-soft), transparent 52%), var(--bg);
   color: var(--text);
   font-family: var(--font-sans);
   font-size: 15px;

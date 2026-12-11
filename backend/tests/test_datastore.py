@@ -17,6 +17,7 @@ from app.datastore import (
     StagedTable,
     cast_expression,
     parse_csv,
+    parse_dataset_file,
     quote_identifier,
     records,
     string_literal,
@@ -103,6 +104,40 @@ def test_csv_limits(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.datastore.MAX_UPLOAD_BYTES", 5)
     with pytest.raises(DatasetError, match="larger than"):
         _ = parse_csv(b"a,b,c\n1,2,3\n")
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "limit", "message"),
+    [
+        ("sales.tsv", b"a\tb\n1\t2\n3\t4\n", "MAX_UPLOAD_ROWS", "more than 1 rows"),
+        ("sales.json", b'[{"a":1},{"a":2}]', "MAX_UPLOAD_ROWS", "more than 1 rows"),
+        ("sales.jsonl", b'{"a":1}\n{"a":2}', "MAX_UPLOAD_ROWS", "more than 1 rows"),
+        ("sales.json", b'[{"a":1},{"b":2}]', "MAX_COLUMNS", "more than 1 columns"),
+        ("sales.json", b'[{"a":1},{"b":2}]', "MAX_JSON_CELLS", "more than 1 cells"),
+        ("sales.json", b'[{"a":1}]', "MAX_UPLOAD_BYTES", "larger than"),
+    ],
+)
+def test_dataset_upload_limits(
+    monkeypatch: pytest.MonkeyPatch, name: str, content: bytes, limit: str, message: str
+) -> None:
+    monkeypatch.setattr(f"app.datastore.{limit}", 1)
+    with pytest.raises(DatasetError, match=message):
+        _ = parse_dataset_file(name, content)
+
+
+def test_json_rows_keep_scalar_types_and_fall_back_to_null() -> None:
+    fresh = DataStore()
+    dataset = fresh.load_file(
+        "Orders.JSONL",
+        b'\xef\xbb\xbf{"Order Date":"2026-12-10","Store ID":"001","Revenue":12.5}\n'
+        b'{"Order Date":"2026-12-11","Store ID":"002"}\n',
+    )
+    assert dataset["name"] == "orders"
+    assert dataset["columns"][0]["type"].startswith("TIMESTAMP")
+    assert dataset["sample"] == [
+        ["2026-12-10T00:00:00.000", "001", 12.5],
+        ["2026-12-11T00:00:00.000", "002", None],
+    ]
 
 
 # ---------- the store ----------

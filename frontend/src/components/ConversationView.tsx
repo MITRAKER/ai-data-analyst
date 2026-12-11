@@ -7,11 +7,11 @@ import type { Turn } from "@/lib/conversation";
 
 import styles from "./ConversationView.module.css";
 
-/** Questions that work well with data/sample_sales.csv. */
+/** Suggested reports, including examples that work with data/sample_sales.csv. */
 export const SUGGESTIONS = [
   "Which region brought in the most revenue?",
   "Show the monthly revenue as a line chart.",
-  "Which products sell best online, and which in retail stores?",
+  "Choose a chart that explains the main pattern in the selected data.",
 ];
 
 /** How close to the bottom (in pixels) still counts as "at the bottom". */
@@ -85,8 +85,8 @@ function EmptyState({ hasData, canAsk, onAsk }: Omit<Props, "banner" | "turns">)
       <div className={styles.empty}>
         <h2>Start with some data</h2>
         <p>
-          Upload a CSV file on the left. To try the app, use <code>data/sample_sales.csv</code> from
-          this project: 2,000 orders from 2025.
+          Upload a data file on the left. To try the app, use <code>data/sample_sales.csv</code>{" "}
+          from this project: 2,000 orders from 2025.
         </p>
       </div>
     );
@@ -94,7 +94,7 @@ function EmptyState({ hasData, canAsk, onAsk }: Omit<Props, "banner" | "turns">)
   return (
     <div className={styles.empty}>
       <h2>Ask a question</h2>
-      <p>The agent writes SQL and Python, runs them, and shows you every step. For example:</p>
+      <p>Ask for a comparison, a trend, or a chart based on your data.</p>
       <ul className={styles.suggestions}>
         {SUGGESTIONS.map((question) => (
           <li key={question}>

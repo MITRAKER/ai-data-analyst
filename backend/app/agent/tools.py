@@ -69,7 +69,7 @@ def _query_database_tool() -> BetaToolParam:
     return {
         "name": "query_database",
         "description": (
-            "Run ONE read-only DuckDB SQL SELECT query against the uploaded datasets and get "
+            "Run ONE read-only DuckDB SQL SELECT query that reads a selected dataset and get "
             f"the rows back (at most {MAX_SQL_ROWS_FOR_AGENT}). Use this for filtering, "
             "grouping, aggregating and joining. Prefer aggregating in SQL over pulling raw "
             "rows. If the query fails you get the database error message: fix the query and "
@@ -121,12 +121,14 @@ def _make_chart_tool() -> BetaToolParam:
         "name": "make_chart",
         "description": (
             "Create a chart to show the user. The `sql` query should return exactly the data to "
-            "plot, already aggregated (e.g. one row per month). `x` and `y` are column names "
-            "from that result. Use `color` to split into one series per value of a column (or "
-            "an empty string for none). Pick the chart type that fits: line for trends over "
-            "time, bar for comparing categories, scatter for relationships, histogram for "
-            "distributions, pie only for a few parts of a whole. The chart is shown to the "
-            "user automatically."
+            "plot from the selected datasets. Aggregate for trends and category totals, and "
+            "keep one row per observation for scatter, histogram, or box plots. `x` and `y` "
+            "name result columns. Use `color` to split series by a category, or leave it empty. "
+            "Choose line for time trends (order by time), bar for category comparisons, scatter "
+            "for relationships, histogram for one numeric distribution, box for distributions "
+            "across categories, and pie only for a few nonnegative parts of one whole. Use `z` "
+            "only for scatter when a third distinct numeric measure helps answer the question. "
+            "Leave `z` empty for a flat chart. The user sees the chart automatically."
         ),
         "strict": True,
         "input_schema": {
@@ -139,13 +141,17 @@ def _make_chart_tool() -> BetaToolParam:
                     "type": "string",
                     "description": "Column for the y axis (or pie values). Empty for histogram.",
                 },
+                "z": {
+                    "type": "string",
+                    "description": "Third numeric scatter measure. Empty for any flat chart.",
+                },
                 "color": {
                     "type": "string",
                     "description": "Optional column to split series by, or an empty string.",
                 },
                 "title": {"type": "string"},
             },
-            "required": ["sql", "chart_type", "x", "y", "color", "title"],
+            "required": ["sql", "chart_type", "x", "y", "z", "color", "title"],
             "additionalProperties": False,
         },
     }
@@ -215,6 +221,7 @@ class ToolExecutor:
             MAX_SQL_ROWS_FOR_AGENT,
             allowed_tables=self._allowed_tables,
             observed_filters=observed_filters,
+            require_dataset=self._allowed_tables is not None,
         )
         require(len(payload["rows"]) <= MAX_SQL_ROWS_FOR_AGENT, "the store returned too many rows")
         if payload["truncated"]:
@@ -245,9 +252,13 @@ class ToolExecutor:
             y=text_input(tool_input, "y"),
             color=text_input(tool_input, "color"),
             title=text_input(tool_input, "title"),
+            z=text_input(tool_input, "z") if "z" in tool_input else "",
         )
         df, truncated = self._store.query_df(
-            text_input(tool_input, "sql"), MAX_CHART_POINTS, allowed_tables=self._allowed_tables
+            text_input(tool_input, "sql"),
+            MAX_CHART_POINTS,
+            allowed_tables=self._allowed_tables,
+            require_dataset=self._allowed_tables is not None,
         )
         require(len(df) <= MAX_CHART_POINTS, "the store returned too many rows")
         missing = _missing_columns(df, request)

@@ -15,3 +15,7 @@ declare module "plotly.js-cartesian-dist-min" {
   const Plotly: PlotlyApi;
   export default Plotly;
 }
+
+declare module "plotly.js-strict-dist-min" {
+  export { default } from "plotly.js-cartesian-dist-min";
+}

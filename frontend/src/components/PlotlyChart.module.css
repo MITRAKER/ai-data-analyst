@@ -1,0 +1,87 @@
+.card {
+  --plot-text: #f1eade;
+  --plot-grid: #514947;
+  margin: 16px 0 0;
+  min-width: 0;
+  padding: 14px 12px 5px;
+  border: 1px solid #665953;
+  border-radius: 16px;
+  background:
+    radial-gradient(ellipse at 8% 0%, rgb(164 99 64 / 32%), transparent 65%),
+    linear-gradient(145deg, #353133, #221f22 70%);
+  color: var(--plot-text);
+  color-scheme: dark;
+}
+
+.header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px 14px;
+  flex-wrap: wrap;
+  padding: 0 6px;
+}
+
+.header h3 {
+  min-width: 0;
+  padding: 5px 0;
+  font-size: clamp(1.025rem, 2.1vw, 1.24rem);
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  overflow-wrap: anywhere;
+}
+
+.modes {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid rgb(251 234 215 / 24%);
+  border-radius: 9px;
+  background: rgb(25 21 23 / 55%);
+}
+
+.modes button {
+  min-width: 44px;
+  min-height: 34px;
+  padding: 3px 9px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--plot-text);
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.modes button:hover {
+  background: rgb(251 234 215 / 12%);
+}
+
+.modes button[aria-pressed="true"] {
+  background: #efcf96;
+  color: #2d221b;
+}
+
+.modes button:focus-visible {
+  outline-color: #efcf96;
+}
+
+.plot {
+  width: 100%;
+  height: clamp(280px, 51vw, 392px);
+  min-width: 0;
+}
+
+.error {
+  margin: 20px 6px;
+  color: #ffd9bf;
+}
+
+@media (max-width: 520px) {
+  .card {
+    padding-inline: 4px;
+  }
+
+  .header {
+    padding-inline: 9px;
+  }
+}

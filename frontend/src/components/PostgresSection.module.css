@@ -5,10 +5,25 @@
   border-radius: var(--radius);
 }
 
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.summary {
+  min-width: 0;
+}
+
 .heading {
-  margin: 0 0 6px;
+  margin: 0 0 2px;
   font-size: 0.88rem;
   font-weight: 650;
+}
+
+.summary .muted {
+  margin: 0;
 }
 
 .muted {
@@ -18,7 +33,7 @@
   overflow-wrap: anywhere;
 }
 
-/* Always on the page, for screen readers (see PostgresSection.tsx). Empty, it takes no room. */
+/* Remains in the configured panel so screen readers can announce changes. */
 .progress {
   margin: 0;
   color: var(--text-muted);
@@ -26,12 +41,8 @@
   overflow-wrap: anywhere;
 }
 
-.progress:not(:empty) {
-  margin-bottom: 6px;
-}
-
 .warning {
-  margin: 0 0 6px;
+  margin: 6px 0 0;
   padding: 4px 8px;
   border: 1px solid var(--warning-border);
   border-radius: 6px;
@@ -50,11 +61,19 @@
   overflow-wrap: anywhere;
 }
 
-.buttons {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 8px 0 6px;
+.details {
+  margin-top: 6px;
+  font-size: 0.85rem;
+}
+
+.details summary {
+  width: fit-content;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.details[open] summary {
+  margin-bottom: 6px;
 }
 
 .primary,
@@ -79,13 +98,14 @@
 }
 
 .primary:focus-visible,
-.secondary:focus-visible {
+.secondary:focus-visible,
+.details summary:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
 .primary:disabled,
 .secondary:disabled {
-  cursor: progress;
+  cursor: default;
   opacity: 0.6;
 }

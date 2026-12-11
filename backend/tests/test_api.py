@@ -62,6 +62,51 @@ def test_messy_column_names_are_cleaned(client: TestClient) -> None:
     assert [c["name"] for c in body["columns"]] == ["order_id", "total", "total_1", "total_1_1"]
 
 
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        ("Orders.TSV", b"Store ID\tRevenue\nEast\t12\nWest\t8\n"),
+        ("Orders.json", b'[{"Store ID":"East","Revenue":12},{"Store ID":"West","Revenue":8}]'),
+        ("Orders.JSONL", b'{"Store ID":"East","Revenue":12}\n{"Store ID":"West","Revenue":8}\n'),
+        ("Orders.ndjson", b'{"Store ID":"East","Revenue":12}\n\n{"Store ID":"West","Revenue":8}'),
+    ],
+)
+def test_import_database_exports(client: TestClient, name: str, content: bytes) -> None:
+    response = upload(client, name, content)
+    assert response.status_code == 201
+    dataset = response.json()
+    assert dataset["name"] == "orders"
+    assert dataset["row_count"] == 2
+    assert [column["name"] for column in dataset["columns"]] == ["store_id", "revenue"]
+    queried = client.post("/query", json={"sql": "SELECT sum(revenue) FROM orders"})
+    assert queried.status_code == 200
+    assert queried.json()["rows"] == [[20]]
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "detail"),
+    [
+        ("orders.sqlite", b"unsupported", "CSV, TSV, JSON, JSONL, or NDJSON"),
+        ("orders.json", b'{"revenue": 12}', "array of row objects"),
+        ("orders.json", b'[{"revenue": {"amount":12}}]', "flat row objects"),
+        ("orders.json", b'[{"revenue":12,"revenue":8}]', "unique field names"),
+        ("orders.json", b"[1]", "flat row objects"),
+        ("orders.json", b"[{}]", "at least one column"),
+        ("orders.jsonl", b'{"revenue":12}\n{"revenue":', "Could not parse JSON Lines"),
+        ("orders.jsonl", b'{"revenue":1e999}', "must be finite"),
+        ("orders.json", b"\xff", "Could not parse JSON"),
+    ],
+)
+def test_import_rejection_preserves_existing_dataset(
+    client: TestClient, name: str, content: bytes, detail: str
+) -> None:
+    assert upload(client, "orders.csv", b"revenue\n30\n").status_code == 201
+    response = upload(client, name, content)
+    assert response.status_code == 400
+    assert detail in response.json()["detail"]
+    assert client.get("/datasets/orders").json()["sample"] == [[30]]
+
+
 def test_query_aggregates(client: TestClient, sample_bytes: bytes) -> None:
     _ = upload(client, "sales.csv", sample_bytes)
     res = client.post(

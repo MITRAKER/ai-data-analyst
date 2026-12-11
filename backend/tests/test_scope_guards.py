@@ -188,6 +188,36 @@ def test_default_none_keeps_standalone_behavior_and_empty_scope_denies_data(
     assert scoped_store.run_query("SELECT 1", 10, allowed_tables=[])["rows"] == [[1]]
 
 
+@pytest.mark.parametrize("tool", ["query_database", "make_chart"])
+def test_scoped_analysis_tools_require_a_dataset_source(scoped_store: DataStore, tool: str) -> None:
+    executor = ToolExecutor(scoped_store, allowed_tables=["public_sales"])
+    inputs = tool_inputs("SELECT 'Today' AS product, DAY(CURRENT_DATE) AS revenue")
+    result = executor.execute(tool, inputs)
+    assert result.is_error
+    assert "must read a selected dataset" in result.content
+    assert "result" not in result.display
+
+
+def test_unused_cte_is_not_a_dataset_source(scoped_store: DataStore) -> None:
+    executor = ToolExecutor(scoped_store, allowed_tables=["public_sales"])
+    inputs = tool_inputs(
+        "WITH daily AS (SELECT SUM(revenue) FROM public_sales) SELECT CURRENT_DATE AS today"
+    )
+    result = executor.execute("query_database", inputs)
+    assert result.is_error
+    assert "must read a selected dataset" in result.content
+
+
+def test_scoped_analysis_accepts_a_dataset_used_through_a_cte(scoped_store: DataStore) -> None:
+    executor = ToolExecutor(scoped_store, allowed_tables=["public_sales"])
+    inputs = tool_inputs(
+        "WITH daily AS (SELECT revenue FROM public_sales) SELECT SUM(revenue) FROM daily"
+    )
+    result = executor.execute("query_database", inputs)
+    assert not result.is_error
+    assert "300" in result.content
+
+
 def test_unknown_tool_is_rejected_without_query_execution(
     scoped_store: DataStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:

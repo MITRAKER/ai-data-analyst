@@ -1,5 +1,5 @@
 // GET  /api/datasets -> the API's GET /datasets  (the names of all datasets)
-// POST /api/datasets -> the API's POST /datasets (upload a CSV file)
+// POST /api/datasets -> the API's POST /datasets (upload a data file)
 
 import { MAX_UPLOAD_BYTES } from "@/lib/api";
 import { checkLength, forward } from "@/lib/backend";
