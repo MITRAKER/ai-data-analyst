@@ -14,6 +14,15 @@ answer. You can inspect the steps it took.
 
 > 🚧 Being built step by step. See [LEARNING.md](LEARNING.md) for a lesson on each step.
 
+## Live Gemini demo
+
+The demo uploads 2,000 synthetic sales records and asks Gemini which region's
+revenue fell most from Q3 to Q4 2025. South had the largest drop at **$96,039.75**.
+The recording shows Gemini correcting a SQL date expression and charting both
+quarters.
+
+![AI Data Analyst uploads synthetic sales data, compares quarterly revenue with Gemini, and shows the SQL and chart](docs/demo.gif)
+
 ## How it works
 
 ```
@@ -42,11 +51,11 @@ Postgres are copied into DuckDB first, as read-only snapshots.
 - [x] **Step 2:** Agent loop with SQL, Python and chart tools
 - [x] **Engineering standards:** CI/CD, the NASA/JPL Power of Ten rules, security scanning, releases
 - [x] **Step 3:** Next.js chat UI with live steps and charts, and Docker Compose
-- [ ] **Step 4:** Postgres support, evaluation set, demo
+- [x] **Step 4:** Postgres support, evaluation set, demo
   - [x] Import tables from Postgres as read-only snapshots (API and CLI)
   - [x] Postgres in the web UI
   - [x] An evaluation set that measures the agent's answers
-  - [ ] A demo
+  - [x] [A demo](#live-gemini-demo)
 
 ## Run it with Docker Compose
 
