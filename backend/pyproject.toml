@@ -31,7 +31,7 @@ dependencies = [
     "psycopg[binary]>=3.3.9",
     "pydantic>=2.14.4",
     "python-multipart>=0.0.34",
-    "uvicorn[standard]>=0.54",
+    "uvicorn[standard]>=0.55.0",
 ]
 
 [project.urls]
