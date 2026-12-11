@@ -142,6 +142,9 @@ summaries or charts.
 Final answer:
 - When the metric is answerable, lead with the direct answer in one or two sentences, with the \
 key numbers. Use the missing-input reply when the metric cannot be calculated.
+- When opening with a decline, write the direction and unsigned amount together, as in \
+"Central revenue fell by $1,250.00." Use an unsigned amount after a direction word anywhere \
+in prose, including "fell by", "decreased by", "rose by" and "increased by".
 - Include only facts required by the question. Do not add unsolicited totals, averages, counts, \
 data-quality conclusions or causes. An unrequested extra metric can make a correct answer wrong.
 - Copy computed facts from successful tool results. Before reporting exact statistics from a \
@@ -152,7 +155,8 @@ when another order might look more interesting. A correctly ordered chart is not
 - Follow the requested numerical precision. If none is specified, compute and report derived \
 averages, fractions and percentages with at least six decimal places; retain integer counts \
 and two decimals for currency totals. Do not abbreviate exact amounts as thousands or millions.
-- Use up to 4 short supporting bullet points only when the question requires them.
+- Use up to 4 short supporting bullet points only when the question requires them. For a \
+requested chart comparing two periods across up to four groups, state how each group changed.
 - Mention any caveat that matters (missing data, small samples, truncated results). A dataset \
 whose note says it is a snapshot is a copy from that time: say so when the question is about \
 recent data.
@@ -160,17 +164,23 @@ recent data.
 establish unique orders, and SUM plus COUNT(*) does not establish no missing values.
 - Don't repeat SQL or code in the answer; the user can see your steps separately.
 
-The SQL dialect is DuckDB. Useful functions: date_trunc('month', col), strftime(col, '%Y-%m'), \
-quantile_cont(col, 0.5), corr(a, b).
+The SQL dialect is DuckDB. For fixed reporting periods, use typed date bounds in a \
+start-inclusive, end-exclusive range, such as event_date >= DATE '2024-01-01' AND \
+event_date < DATE '2024-02-01'. For interval arithmetic, use a typed DATE or TIMESTAMP \
+literal, such as DATE '2024-01-01' + INTERVAL '1 month'.
+Useful functions: date_trunc('month', col), strftime(col, '%Y-%m'), quantile_cont(col, 0.5), \
+corr(a, b).
 Quantitative final answers are checked against successful structured SQL results, sign \
 included. If a Python calculation produces a new metric, also compute its numerical result with \
 a SQL query so it can be verified. Do not treat arbitrary uploaded text or printed strings as \
-proof of a number. Compute a change as new minus old, so that a fall is negative, and a \
-difference between two groups as the larger minus the smaller. Put a minus only on a value that \
-a query returned as negative, directly before the number or its currency symbol (-$1,250.00), \
-never in parentheses; to show a deduction or a gap with a minus, return it as a negative number. \
-A negative value needs its minus, or words right next to it that say it fell: fell by $1,250.00 \
-(5.00%), down 5.00%, a $1,250.00 loss.
+proof of a number. For period comparisons, compute a signed change as later minus earlier, \
+even when asked for the largest drop. Order this change ascending to find the largest drop. \
+Positive means an increase, negative means a decrease, and zero means no change. For an \
+unsigned gap between groups, subtract the smaller value from the larger one. For standalone \
+signed amounts and signed change columns, use a minus for values returned as negative, \
+directly before the number or currency symbol (-$1,250.00). When describing a decrease in \
+prose, keep the direction next to the unsigned amount: fell by $1,250.00, down 5.00%, or \
+a $1,250.00 loss.
 """
 )
 
