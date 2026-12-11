@@ -2,7 +2,7 @@
 
 Endpoints:
   GET  /health                     -> is the server up?
-  POST /datasets                   -> upload a CSV, get its schema back
+  POST /datasets                   -> upload a tabular file, get its schema back
   GET  /datasets                   -> list uploaded datasets
   GET  /datasets/{name}            -> schema, row count and sample rows
   POST /query                      -> run one read-only SQL query
@@ -219,16 +219,14 @@ def health() -> dict[str, str]:
 
 @router.post("/datasets", status_code=201)
 def upload_dataset(request: Request, file: UploadFile) -> DatasetInfo:
-    """Upload a CSV file and get its schema back."""
+    """Upload a tabular file and get its schema back."""
     filename = file.filename or ""
-    if not filename.lower().endswith(".csv"):
-        raise HTTPException(400, "Please upload a .csv file.")
     # Read at most one byte more than allowed: enough to know the file is too big.
     content = file.file.read(MAX_UPLOAD_BYTES + 1)
     if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(413, f"File is larger than {MAX_UPLOAD_BYTES // 2**20} MB.")
     try:
-        return services(request).store.load_csv(filename, content)
+        return services(request).store.load_file(filename, content)
     except DatasetError as exc:
         raise HTTPException(400, str(exc)) from exc
 

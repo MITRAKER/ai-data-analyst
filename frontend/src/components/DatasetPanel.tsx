@@ -10,8 +10,13 @@ import { SNAPSHOT_PREFIX, type DatasetInfo } from "@/lib/api";
 
 import styles from "./DatasetPanel.module.css";
 
+const FILE_PICKERS = [
+  { label: "Upload CSV / TSV", accept: ".csv,.tsv" },
+  { label: "Upload JSON / JSONL", accept: ".json,.jsonl,.ndjson" },
+];
+
 /**
- * The datasets, an upload button, importing from Postgres, and details of the
+ * The datasets, file upload options, importing from Postgres, and details of the
  * chosen dataset.
  */
 export function DatasetPanel({ datasets, postgres }: { datasets: Datasets; postgres: Postgres }) {
@@ -30,16 +35,23 @@ export function DatasetPanel({ datasets, postgres }: { datasets: Datasets; postg
     <aside className={styles.panel} aria-label="Datasets">
       <div className={styles.head}>
         <h2 className={styles.heading}>Datasets</h2>
-        <label className={styles.upload} aria-disabled={uploading}>
-          {uploading ? "Uploading…" : "Upload CSV"}
-          <input
-            type="file"
-            accept=".csv,text/csv"
-            className="visually-hidden"
-            disabled={uploading}
-            onChange={onFile}
-          />
-        </label>
+        <div className={styles.uploads} role="group" aria-label="Upload data files">
+          {FILE_PICKERS.map(({ label, accept }) => (
+            <label className={styles.upload} aria-disabled={uploading} key={label}>
+              {label}
+              <input
+                type="file"
+                accept={accept}
+                className="visually-hidden"
+                disabled={uploading}
+                onChange={onFile}
+              />
+            </label>
+          ))}
+        </div>
+        <p className={styles.progress} aria-live="polite">
+          {uploading ? "Uploading…" : ""}
+        </p>
       </div>
       <PostgresSection postgres={postgres} hasSnapshots={hasSnapshots} />
       {error !== "" && (

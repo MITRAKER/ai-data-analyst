@@ -7,10 +7,10 @@
 [![NASA/JPL Power of Ten](https://img.shields.io/badge/NASA%2FJPL-Power%20of%20Ten-0b3d91)](docs/CODING_STANDARD.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-Ask questions about your data in plain English. Upload a CSV, or import tables from
-your Postgres database, ask something like *"Which region's revenue dropped the most in
-Q4?"*, and an AI agent plans the analysis, writes and runs SQL and Python, draws a chart,
-and explains the answer. Every step it takes is shown, so you can check its work.
+Ask questions about your data in plain English. Upload a tabular file or import a
+snapshot from Postgres, then ask something like *"Which region's revenue dropped
+the most in Q4?"* An AI agent runs SQL and Python, draws charts, and explains the
+answer. You can inspect the steps it took.
 
 > 🚧 Being built step by step. See [LEARNING.md](LEARNING.md) for a lesson on each step.
 
@@ -127,6 +127,13 @@ uv run python -m app.cli ../data/sample_sales.csv "Which region's revenue fell t
 You'll see every step: the SQL it writes, the Python it runs, any errors it
 recovers from, and the final answer. Or call `POST /ask` with `{"question": "..."}`,
 or `POST /ask/stream` to get each step as it happens.
+
+### Upload a database export
+
+Use **Upload CSV / TSV** for delimited tables with a header row. Use
+**Upload JSON / JSONL** for a JSON array of flat row objects (`.json`),
+or one flat row object per line (`.jsonl` or `.ndjson`). Use UTF-8 files.
+Both buttons load a local table through `POST /datasets`.
 
 ### Import tables from Postgres
 

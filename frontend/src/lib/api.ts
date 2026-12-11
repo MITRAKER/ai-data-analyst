@@ -20,7 +20,7 @@ export interface DatasetInfo {
   rowCount: number;
   columns: Column[];
   sample: unknown[][];
-  /** Where the data comes from, for a snapshot of a Postgres table; "" for a CSV file. */
+  /** Where the data comes from, for a snapshot of a Postgres table; "" for an uploaded file. */
   note: string;
 }
 
@@ -66,7 +66,7 @@ export interface PostgresStatus {
 /** The start of every snapshot's dataset name (SNAPSHOT_PREFIX in backend/app/datastore.py). */
 export const SNAPSHOT_PREFIX = "pg_";
 
-/** The largest CSV file the server accepts (MAX_UPLOAD_BYTES in backend/app/datastore.py). */
+/** The largest data file the server accepts (MAX_UPLOAD_BYTES in backend/app/datastore.py). */
 export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 
 /** A request that failed, with a message for the user. */
@@ -219,7 +219,7 @@ export async function getDataset(name: string): Promise<DatasetInfo> {
   return parseDatasetInfo(await fetchJson(`/api/datasets/${encodeURIComponent(name)}`));
 }
 
-/** Upload a CSV file. The server turns it into a table and describes it. */
+/** Upload a data file. The server turns it into a table and describes it. */
 export async function uploadDataset(file: File): Promise<DatasetInfo> {
   if (file.size > MAX_UPLOAD_BYTES) {
     throw new ApiError("The file is larger than 50 MB.", 413);
@@ -242,7 +242,7 @@ export async function importPostgres(): Promise<ImportResult> {
   return parseImportResult(await fetchJson("/api/postgres/import", { method: "POST" }));
 }
 
-/** Remove every snapshot of a Postgres table. Uploaded CSV files stay. */
+/** Remove every snapshot of a Postgres table. Uploaded files stay. */
 export async function removeSnapshots(): Promise<string[]> {
   const body = await fetchJson("/api/postgres/snapshots", { method: "DELETE" });
   if (isObject(body) && isStringArray(body.removed)) {

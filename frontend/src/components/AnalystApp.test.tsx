@@ -217,12 +217,23 @@ describe("AnalystApp", () => {
 });
 
 describe("DatasetPanel", () => {
-  it("uploads a CSV file and shows its details", async () => {
+  it.each([
+    ["Upload CSV / TSV", "sales.csv", "region\nWest\n", "text/csv"],
+    ["Upload CSV / TSV", "sales.tsv", "region\tamount\nWest\t5\n", "text/tab-separated-values"],
+    ["Upload JSON / JSONL", "sales.json", '[{"region":"West"}]', "application/json"],
+    ["Upload JSON / JSONL", "sales.jsonl", '{"region":"West"}\n', "application/jsonl"],
+    ["Upload JSON / JSONL", "sales.ndjson", '{"region":"West"}\n', "application/x-ndjson"],
+  ])("uses %s to upload %s and show its details", async (picker, name, content, type) => {
     let uploaded = false;
     serve({
       "GET /api/datasets": () => json({ datasets: uploaded ? ["sales"] : [] }),
       "GET /api/agent/status": () => json(READY),
-      "POST /api/datasets": () => {
+      "POST /api/datasets": (init) => {
+        const body = init?.body;
+        if (!(body instanceof FormData)) {
+          throw new Error("The upload must use multipart form data.");
+        }
+        expect(body.get("file")).toMatchObject({ name, type });
         uploaded = true;
         return json(INFO, 201);
       },
@@ -230,8 +241,7 @@ describe("DatasetPanel", () => {
     render(<AnalystApp />);
     expect(await screen.findByText("No datasets yet.")).toBeInTheDocument();
     const user = userEvent.setup();
-    const file = new File(["region\nWest\n"], "sales.csv", { type: "text/csv" });
-    await user.upload(screen.getByLabelText("Upload CSV"), file);
+    await user.upload(screen.getByLabelText(picker), new File([content], name, { type }));
 
     const details = await screen.findByRole("region", { name: "Details of sales" });
     expect(within(details).getByText("2,000 rows, 2 columns")).toBeInTheDocument();
@@ -247,7 +257,7 @@ describe("DatasetPanel", () => {
     });
     render(<AnalystApp />);
     const user = userEvent.setup();
-    await user.upload(screen.getByLabelText("Upload CSV"), new File([""], "empty.csv"));
+    await user.upload(screen.getByLabelText("Upload CSV / TSV"), new File([""], "empty.csv"));
     expect(await screen.findByRole("alert")).toHaveTextContent("The file has no rows.");
   });
 
@@ -301,7 +311,7 @@ describe("DatasetPanel", () => {
     });
     render(<AnalystApp />);
     const user = userEvent.setup();
-    await user.upload(screen.getByLabelText("Upload CSV"), new File(["a\n1\n"], "sales.csv"));
+    await user.upload(screen.getByLabelText("Upload CSV / TSV"), new File(["a\n1\n"], "sales.csv"));
     // The click gets the old version: the upload hasn't replaced it yet.
     await user.click(await screen.findByRole("button", { name: "sales" }));
     expect(await screen.findByText("2,000 rows, 2 columns")).toBeInTheDocument();
@@ -317,13 +327,13 @@ describe("DatasetPanel", () => {
     });
     render(<AnalystApp />);
     const user = userEvent.setup();
-    await user.upload(screen.getByLabelText("Upload CSV"), new File(["a\n1\n"], "costs.csv"));
+    await user.upload(screen.getByLabelText("Upload CSV / TSV"), new File(["a\n1\n"], "costs.csv"));
     await user.click(await screen.findByRole("button", { name: "sales" }));
     await screen.findByRole("region", { name: "Details of sales" });
     await uploads.answer(0, json({ ...INFO, name: "costs" }, 201));
     expect(screen.getByRole("region", { name: "Details of sales" })).toBeInTheDocument();
 
-    await user.upload(screen.getByLabelText("Upload CSV"), new File([""], "empty.csv"));
+    await user.upload(screen.getByLabelText("Upload CSV / TSV"), new File([""], "empty.csv"));
     await user.click(screen.getByRole("button", { name: "sales" }));
     await uploads.answer(1, json({ detail: "The file has no rows." }, 400));
     expect(screen.getByRole("alert")).toHaveTextContent("The file has no rows.");
@@ -339,7 +349,7 @@ describe("DatasetPanel", () => {
     render(<AnalystApp />);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "costs" }));
-    await user.upload(screen.getByLabelText("Upload CSV"), new File([""], "empty.csv"));
+    await user.upload(screen.getByLabelText("Upload CSV / TSV"), new File([""], "empty.csv"));
     expect(await screen.findByRole("alert")).toHaveTextContent("The file has no rows.");
     await costs.answer(0, json({ ...INFO, name: "costs" }));
     expect(screen.getByRole("region", { name: "Details of costs" })).toBeInTheDocument();
@@ -359,7 +369,7 @@ describe("DatasetPanel", () => {
     render(<AnalystApp />);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "sales" }));
-    await user.upload(screen.getByLabelText("Upload CSV"), new File(["a\n1\n"], "costs.csv"));
+    await user.upload(screen.getByLabelText("Upload CSV / TSV"), new File(["a\n1\n"], "costs.csv"));
     expect(await screen.findByRole("region", { name: "Details of costs" })).toBeInTheDocument();
     await sales.answer(0, json(INFO));
     expect(screen.getByRole("region", { name: "Details of costs" })).toBeInTheDocument();
@@ -372,7 +382,7 @@ describe("DatasetPanel", () => {
     render(<AnalystApp />);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "sales" }));
-    await user.upload(screen.getByLabelText("Upload CSV"), new File(["a\n1\n"], "costs.csv"));
+    await user.upload(screen.getByLabelText("Upload CSV / TSV"), new File(["a\n1\n"], "costs.csv"));
     await sales.answer(0, json({ detail: "Unknown dataset: sales" }, 404));
     expect(screen.getByRole("alert")).toHaveTextContent("Unknown dataset: sales");
     await uploads.answer(0, json({ ...INFO, name: "costs" }, 201));
@@ -393,7 +403,7 @@ describe("DatasetPanel", () => {
     });
     render(<AnalystApp />);
     const user = userEvent.setup();
-    await user.upload(screen.getByLabelText("Upload CSV"), new File(["a\n1\n"], "sales.csv"));
+    await user.upload(screen.getByLabelText("Upload CSV / TSV"), new File(["a\n1\n"], "sales.csv"));
     expect(await screen.findByRole("button", { name: "sales" })).toBeInTheDocument();
     await lists.answer(0, json({ datasets: [] }));
     expect(screen.getByRole("button", { name: "sales" })).toBeInTheDocument();
@@ -408,13 +418,16 @@ describe("DatasetPanel", () => {
     });
     render(<AnalystApp />);
     const user = userEvent.setup();
-    await user.upload(screen.getByLabelText("Upload CSV"), new File(["a\n1\n"], "costs.csv"));
+    await user.upload(screen.getByLabelText("Upload CSV / TSV"), new File(["a\n1\n"], "costs.csv"));
     expect(await screen.findByText("Uploading…")).toBeInTheDocument();
+    expect(screen.getByLabelText("Upload CSV / TSV")).toBeDisabled();
+    expect(screen.getByLabelText("Upload JSON / JSONL")).toBeDisabled();
     await user.click(await screen.findByRole("button", { name: "sales" }));
     await screen.findByRole("region", { name: "Details of sales" });
     expect(screen.getByText("Uploading…")).toBeInTheDocument();
     await uploads.answer(0, json({ ...INFO, name: "costs" }, 201));
-    expect(screen.getByText("Upload CSV")).toBeInTheDocument();
+    expect(screen.getByText("Upload CSV / TSV")).toBeInTheDocument();
+    expect(screen.getByLabelText("Upload JSON / JSONL")).toBeEnabled();
   });
 });
 

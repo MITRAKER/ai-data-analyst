@@ -95,7 +95,7 @@ test("shows a dataset's columns and first rows", async ({ page }) => {
 
 test("uploads a CSV file and shows what is in it", async ({ page }) => {
   await openApp(page);
-  await page.getByLabel("Upload CSV").setInputFiles({
+  await page.getByLabel("Upload CSV / TSV").setInputFiles({
     name: "trips.csv",
     mimeType: "text/csv",
     buffer: Buffer.from("city,km\nOslo,12\nLima,7\n"),

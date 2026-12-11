@@ -147,6 +147,29 @@ def test_chart_with_missing_column(store: DataStore) -> None:
     assert "nope" in out.content
 
 
+def test_chart_tool_uses_measured_values_for_3d_scatter(store: DataStore) -> None:
+    out = ToolExecutor(store, allowed_tables=("sales",)).execute(
+        "make_chart",
+        {
+            "sql": "SELECT quantity, unit_price, discount FROM sales ORDER BY order_id LIMIT 20",
+            "chart_type": "scatter",
+            "x": "quantity",
+            "y": "unit_price",
+            "z": "discount",
+            "color": "",
+            "title": "Price and discount by quantity",
+        },
+    )
+    assert not out.is_error
+    assert out.chart is not None
+    trace = out.chart["data"][0]
+    assert trace["type"] == "scatter3d"
+    assert len(trace.get("z", [])) == len(trace.get("x", [])) == len(trace.get("y", [])) == 20
+    scene = out.chart["layout"].get("scene")
+    assert scene is not None
+    assert scene["zaxis"]["title"]["text"] == "discount"
+
+
 def test_chart_with_bad_type(store: DataStore) -> None:
     out = ToolExecutor(store).execute(
         "make_chart",
@@ -198,8 +221,10 @@ def test_unexpected_failure_is_contained(store: DataStore, monkeypatch: pytest.M
 # ---------- charts ----------
 
 
-def chart(chart_type: str, x: str, y: str = "", color: str = "") -> ChartRequest:
-    return ChartRequest(chart_type=parse_chart_type(chart_type), x=x, y=y, color=color, title="T")
+def chart(chart_type: str, x: str, y: str = "", color: str = "", z: str = "") -> ChartRequest:
+    return ChartRequest(
+        chart_type=parse_chart_type(chart_type), x=x, y=y, color=color, title="T", z=z
+    )
 
 
 def test_line_chart_split_by_color() -> None:
@@ -232,6 +257,35 @@ def test_pie_and_histogram() -> None:
     hist = build_plotly_spec(df, chart("histogram", "v"))
     assert hist["data"] == [{"type": "histogram", "x": [1.5, None]}]
     assert hist["layout"].get("yaxis") == {"title": {"text": "count"}}
+
+
+def test_box_plot_compares_observed_values_by_category() -> None:
+    df = pd.DataFrame({"category": ["a", "a", "b"], "value": [1, 8, 5]})
+    spec = build_plotly_spec(df, chart("box", "category", "value"))
+    assert spec["data"] == [{"type": "box", "x": ["a", "a", "b"], "y": [1, 8, 5]}]
+
+
+def test_third_axis_requires_three_distinct_scatter_columns() -> None:
+    with pytest.raises(ChartError, match="only for scatter"):
+        _ = chart("bar", "x", "y", z="z")
+    with pytest.raises(ChartError, match="distinct columns"):
+        _ = chart("scatter", "x", "y", z="x")
+
+
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [
+        (["north", "south"], "numeric values"),
+        ([1, None], "numeric values"),
+        ([1, 1], "must vary"),
+    ],
+)
+def test_third_axis_refuses_non_numeric_or_constant_values(
+    values: list[object], message: str
+) -> None:
+    df = pd.DataFrame({"x": [1, 2], "y": [3, 4], "z": values})
+    with pytest.raises(ChartError, match=message):
+        _ = build_plotly_spec(df, chart("scatter", "x", "y", z="z"))
 
 
 def test_missing_color_values_get_a_label() -> None:

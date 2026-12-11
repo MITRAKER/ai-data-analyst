@@ -5,7 +5,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "AI Data Analyst",
-  description: "Upload a CSV file and ask questions about it in plain English.",
+  description: "Upload a data file and ask questions about it in plain English.",
 };
 
 export const viewport: Viewport = {

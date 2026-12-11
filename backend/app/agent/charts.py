@@ -14,10 +14,11 @@ import pandas as pd
 from app.datastore import records
 from app.invariants import require
 
-type ChartType = Literal["bar", "line", "scatter", "pie", "histogram"]
+type ChartType = Literal["bar", "line", "scatter", "pie", "histogram", "box"]
 
-CHART_TYPES: Final = ("bar", "line", "scatter", "pie", "histogram")
+CHART_TYPES: Final = ("bar", "line", "scatter", "pie", "histogram", "box")
 MAX_SERIES: Final = 25  # more lines or bar groups than this is unreadable
+SCATTER_3D_AXES: Final = 3
 
 
 class ChartError(ValueError):
@@ -36,6 +37,21 @@ class Axis(TypedDict):
     title: Title
 
 
+class Scene(TypedDict):
+    """Labeled axes for Plotly's three-dimensional scene."""
+
+    xaxis: Axis
+    yaxis: Axis
+    zaxis: Axis
+
+
+class Marker(TypedDict):
+    """Display size and opacity for a scatter point."""
+
+    size: int
+    opacity: float
+
+
 class Trace(TypedDict, total=False):
     """One series of a Plotly chart."""
 
@@ -44,6 +60,8 @@ class Trace(TypedDict, total=False):
     mode: str
     x: list[object]
     y: list[object]
+    z: list[object]
+    marker: Marker
     labels: list[object]
     values: list[object]
 
@@ -54,6 +72,7 @@ class Layout(TypedDict, total=False):
     title: Required[Title]
     xaxis: Axis
     yaxis: Axis
+    scene: Scene
     barmode: str
 
 
@@ -66,24 +85,29 @@ class Chart(TypedDict):
 
 @dataclass(frozen=True, slots=True)
 class ChartRequest:
-    """What the model asked to draw. `y` is empty for histograms, `color` may be empty."""
+    """The data columns and chart type. `z` enables three-dimensional scatter."""
 
     chart_type: ChartType
     x: str
     y: str
     color: str
     title: str
+    z: str = ""
 
     def __post_init__(self) -> None:
         if not self.x:
             raise ChartError("`x` must name a column of the query result.")
         if not self.y and self.chart_type != "histogram":
             raise ChartError(f"A {self.chart_type} chart needs `y`, the column with the values.")
+        if self.z and self.chart_type != "scatter":
+            raise ChartError("Use a third axis only for scatter charts.")
+        if self.z and len({self.x, self.y, self.z}) != SCATTER_3D_AXES:
+            raise ChartError("Three-dimensional scatter needs three distinct columns.")
 
     def needed_columns(self) -> list[str]:
         """The columns this chart reads from the query result."""
         y = "" if self.chart_type == "histogram" else self.y
-        return [c for c in (self.x, y, self.color) if c]
+        return [c for c in (self.x, y, self.color, self.z) if c]
 
 
 def parse_chart_type(value: str) -> ChartType:
@@ -93,7 +117,7 @@ def parse_chart_type(value: str) -> ChartType:
         ChartError: If `value` is not a supported chart type.
     """
     match value:
-        case "bar" | "line" | "scatter" | "pie" | "histogram":
+        case "bar" | "line" | "scatter" | "pie" | "histogram" | "box":
             return value
         case _:
             raise ChartError(f"Unknown chart type {value!r}. Use one of: {', '.join(CHART_TYPES)}.")
@@ -103,12 +127,14 @@ def build_plotly_spec(df: pd.DataFrame, request: ChartRequest) -> Chart:
     """Turn a query result into a Plotly figure.
 
     Raises:
-        ChartError: If the color column has more than MAX_SERIES values.
+        ChartError: If there are too many series or invalid three-dimensional coordinates.
     """
     columns = [str(c) for c in df.columns]
     missing = [c for c in request.needed_columns() if c not in columns]
     require(not missing, f"columns must be checked before charting: {missing}")
     rows = records(_dates_as_text(df))
+    if request.z:
+        _validate_scatter_axes(request, rows, columns)
     color = columns.index(request.color) if request.color else None
     traces = [_trace(request, name, group, columns) for name, group in _split_series(rows, color)]
     return Chart(data=traces, layout=_layout(request))
@@ -163,13 +189,42 @@ def _shape(request: ChartRequest, rows: list[list[object]], columns: list[str]) 
             return Trace(type="histogram", x=x)
         case "pie":
             return Trace(type="pie", labels=x, values=_column(rows, columns, request.y))
-        case "bar":
-            return Trace(type="bar", x=x, y=_column(rows, columns, request.y))
+        case "bar" | "box":
+            return Trace(type=kind, x=x, y=_column(rows, columns, request.y))
         case "line":
             y = _column(rows, columns, request.y)
             return Trace(type="scatter", mode="lines+markers", x=x, y=y)
         case "scatter":
-            return Trace(type="scatter", mode="markers", x=x, y=_column(rows, columns, request.y))
+            y = _column(rows, columns, request.y)
+            if request.z:
+                return Trace(
+                    type="scatter3d",
+                    mode="markers",
+                    x=x,
+                    y=y,
+                    z=_column(rows, columns, request.z),
+                    marker=Marker(size=5, opacity=0.8),
+                )
+            return Trace(type="scatter", mode="markers", x=x, y=y)
+
+
+def _validate_scatter_axes(
+    request: ChartRequest, rows: list[list[object]], columns: list[str]
+) -> None:
+    """Check the same JSON-safe coordinates that the browser will plot."""
+    for axis in (request.x, request.y, request.z):
+        values = _column(rows, columns, axis)
+        # Non-finite values and missing data arrive as None after JSON serialization.
+        if any(not isinstance(value, (int, float)) or isinstance(value, bool) for value in values):
+            raise ChartError(
+                f"Three-dimensional scatter needs numeric values for {axis!r}. "
+                "Select a numeric measure and filter missing values in SQL."
+            )
+        if len(set(values)) <= 1:
+            raise ChartError(
+                f"The values of {axis!r} must vary for three-dimensional scatter. "
+                "Use two dimensions when a third measure adds no information."
+            )
 
 
 def _column(rows: list[list[object]], columns: list[str], name: str) -> list[object]:
@@ -182,7 +237,13 @@ def _column(rows: list[list[object]], columns: list[str], name: str) -> list[obj
 def _layout(request: ChartRequest) -> Layout:
     """Titles and axis labels for the chart."""
     layout = Layout(title=Title(text=request.title))
-    if request.chart_type != "pie":
+    if request.z:
+        layout["scene"] = Scene(
+            xaxis=Axis(title=Title(text=request.x)),
+            yaxis=Axis(title=Title(text=request.y)),
+            zaxis=Axis(title=Title(text=request.z)),
+        )
+    elif request.chart_type != "pie":
         layout["xaxis"] = Axis(title=Title(text=request.x))
         layout["yaxis"] = Axis(title=Title(text=request.y or "count"))
     if request.chart_type == "bar" and request.color:

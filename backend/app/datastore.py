@@ -1,4 +1,4 @@
-"""The datastore: where uploaded CSVs live and where SQL runs.
+"""The datastore: where uploaded datasets live and where SQL runs.
 
 We use DuckDB, an in-process analytical database (think "SQLite for analytics").
 It runs inside our Python process, so there is no database server to set up,
@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import re
 import threading
 from collections.abc import Sequence
@@ -40,6 +41,7 @@ from app.watchdog import Watchdog
 MAX_UPLOAD_BYTES: Final = 50 * 1024 * 1024
 MAX_UPLOAD_ROWS: Final = 1_000_000
 MAX_COLUMNS: Final = 1_000
+MAX_JSON_CELLS: Final = 10_000_000  # sparse records still materialize a dense table
 MAX_TABLES: Final = 50
 MAX_RESULT_ROWS: Final = 200_000
 MAX_SAMPLE_ROWS: Final = 20
@@ -178,8 +180,8 @@ def to_identifier(text: str, fallback: str) -> str:
 def to_table_name(filename: str) -> str:
     """Turn 'Sales Report 2024.csv' into a safe table name: 'sales_report_2024'.
 
-    Names that start with pg_ belong to Postgres snapshots, so 'pg_orders.csv'
-    becomes 'csv_pg_orders': an upload never replaces a snapshot, or the reverse.
+    Names that start with pg_ belong to Postgres snapshots. The historical
+    'csv_' prefix keeps uploads separate from snapshots regardless of file type.
     """
     stem = filename.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0]
     name = to_identifier(stem, "dataset")
@@ -298,27 +300,115 @@ def records(df: pd.DataFrame) -> list[list[object]]:
     return [list(row) for row in rows]
 
 
-def parse_csv(content: bytes) -> pd.DataFrame:
-    """Parse CSV bytes into a DataFrame with clean column names and real dates.
-
-    Raises:
-        DatasetError: If the file is empty, too big or not valid CSV.
-    """
+def validate_upload(content: bytes) -> None:
+    """Reject empty input and bound the bytes before parsing any format."""
     if len(content) > MAX_UPLOAD_BYTES:
         raise DatasetError(f"The file is larger than {MAX_UPLOAD_BYTES // 2**20} MB.")
     if not content.strip():
         raise DatasetError("The file is empty.")
-    try:
-        df = pd.read_csv(io.BytesIO(content), nrows=MAX_UPLOAD_ROWS + 1, low_memory=False)
-    except ValueError as exc:  # pandas' parse and decode errors are all ValueErrors
-        raise DatasetError(f"Could not parse CSV: {exc}") from exc
+
+
+def normalize_upload_frame(df: pd.DataFrame, kind: str) -> pd.DataFrame:
+    """Apply the same table limits, column names and date detection to every format."""
     if len(df) > MAX_UPLOAD_ROWS:
-        raise DatasetError(f"The CSV has more than {MAX_UPLOAD_ROWS:,} rows.")
+        raise DatasetError(f"The {kind} has more than {MAX_UPLOAD_ROWS:,} rows.")
     if len(df.columns) > MAX_COLUMNS:
-        raise DatasetError(f"The CSV has more than {MAX_COLUMNS:,} columns.")
-    # Clean column names so they are easy to use in SQL (no spaces or odd characters).
+        raise DatasetError(f"The {kind} has more than {MAX_COLUMNS:,} columns.")
     df.columns = pd.Index(unique_names([to_identifier(str(c), "column") for c in df.columns]))
     return parse_date_columns(df)
+
+
+def parse_csv(content: bytes, *, delimiter: Literal[",", "\t"] = ",") -> pd.DataFrame:
+    """Parse a delimited file into a DataFrame with clean columns and real dates."""
+    validate_upload(content)
+    kind = "TSV" if delimiter == "\t" else "CSV"
+    try:
+        df = pd.read_csv(
+            io.BytesIO(content), sep=delimiter, nrows=MAX_UPLOAD_ROWS + 1, low_memory=False
+        )
+    except ValueError as exc:  # pandas' parse and decode errors are all ValueErrors
+        raise DatasetError(f"Could not parse {kind}: {exc}") from exc
+    return normalize_upload_frame(df, kind)
+
+
+class JsonFields(dict[str, object]):
+    """Decode JSON objects without silently dropping a repeated field."""
+
+    def __init__(self, pairs: list[tuple[str, object]]) -> None:
+        super().__init__(pairs)
+        if len(self) != len(pairs):
+            raise DatasetError("JSON row objects must have unique field names.")
+
+
+def json_lines(text: str) -> list[object]:
+    """Read a bounded number of JSON lines while allowing blank lines."""
+    rows: list[object] = []
+    for line in io.StringIO(text):
+        if line.strip():
+            if len(rows) == MAX_UPLOAD_ROWS:
+                raise DatasetError(f"The JSON Lines file has more than {MAX_UPLOAD_ROWS:,} rows.")
+            rows.append(json.loads(line, object_pairs_hook=JsonFields))
+    return rows
+
+
+def validated_json_rows(raw: object) -> list[dict[str, object]]:
+    """Validate row shape, finite scalars and the dense table size before loading."""
+    if not isinstance(raw, list):
+        raise DatasetError("JSON must contain an array of row objects.")
+    if len(raw) > MAX_UPLOAD_ROWS:
+        raise DatasetError(f"The JSON has more than {MAX_UPLOAD_ROWS:,} rows.")
+    rows: list[dict[str, object]] = []
+    columns: set[str] = set()
+    for row in raw:
+        if not isinstance(row, dict) or any(isinstance(v, (list, dict)) for v in row.values()):
+            raise DatasetError(
+                "JSON must contain flat row objects without arrays or nested objects."
+            )
+        if any(isinstance(v, float) and not math.isfinite(v) for v in row.values()):
+            raise DatasetError("JSON numbers must be finite.")
+        columns.update(row)
+        if len(columns) > MAX_COLUMNS:
+            raise DatasetError(f"The JSON has more than {MAX_COLUMNS:,} columns.")
+        rows.append(row)
+    if not columns:
+        raise DatasetError("JSON must contain at least one column.")
+    if len(rows) * len(columns) > MAX_JSON_CELLS:
+        raise DatasetError(
+            f"The JSON table has more than {MAX_JSON_CELLS:,} cells. Split the file."
+        )
+    return rows
+
+
+def parse_json_dataset(content: bytes, *, lines: bool) -> pd.DataFrame:
+    """Parse UTF-8 JSON records, preserving scalar types before DuckDB import."""
+    validate_upload(content)
+    kind = "JSON Lines" if lines else "JSON"
+    try:
+        decoded = content.decode("utf-8-sig")
+        raw: object = (
+            json_lines(decoded) if lines else json.loads(decoded, object_pairs_hook=JsonFields)
+        )
+    except DatasetError:
+        raise
+    except (ValueError, RecursionError) as exc:
+        raise DatasetError(f"Could not parse {kind}. Use UTF-8 and valid JSON records.") from exc
+    rows = validated_json_rows(raw)
+    return normalize_upload_frame(pd.DataFrame(rows, dtype=object), kind)
+
+
+def parse_dataset_file(filename: str, content: bytes) -> pd.DataFrame:
+    """Choose a supported parser from the filename and only read the uploaded bytes."""
+    match filename.lower().rpartition(".")[1:]:
+        case (".", "csv"):
+            return parse_csv(content)
+        case (".", "tsv"):
+            return parse_csv(content, delimiter="\t")
+        case (".", "json"):
+            return parse_json_dataset(content, lines=False)
+        case (".", "jsonl" | "ndjson"):
+            return parse_json_dataset(content, lines=True)
+        case _:
+            raise DatasetError("Please upload a CSV, TSV, JSON, JSONL, or NDJSON file.")
 
 
 def parse_date_columns(df: pd.DataFrame) -> pd.DataFrame:
@@ -483,7 +573,20 @@ class DataStore:
             DatasetError: If the file is empty, too big, not valid CSV, or
                 there are already too many datasets.
         """
-        df = parse_csv(content)
+        return self._store_upload(filename, parse_csv(content))
+
+    def load_file(self, filename: str, content: bytes) -> DatasetInfo:
+        """Load a delimited or flat JSON upload into the same dataset store."""
+        df = parse_dataset_file(filename, content)
+        try:
+            return self._store_upload(filename, df)
+        except (duckdb.ConversionException, duckdb.InvalidInputException, UnicodeError) as exc:
+            raise DatasetError(
+                "Could not import the file as a table. Check the column values."
+            ) from exc
+
+    def _store_upload(self, filename: str, df: pd.DataFrame) -> DatasetInfo:
+        """Publish parsed upload data under its sanitized table name."""
         table = to_table_name(filename)
         target = quote_identifier(table)
         create = f"CREATE OR REPLACE TABLE {target} AS SELECT * FROM _upload"  # noqa: S608 -- target passed quote_identifier()
@@ -695,18 +798,21 @@ class DataStore:
         *,
         allowed_tables: Sequence[str] | None = None,
         observed_filters: list[NumericFilter] | None = None,
+        require_dataset: bool = False,
     ) -> tuple[pd.DataFrame, bool]:
         """Run one read-only SELECT and return (rows, truncated).
 
         A supplied dataset allowlist is enforced before the model's query
         executes. It admits selected physical tables, joins, and nonrecursive
         CTEs; dynamic table sources are denied. None keeps standalone behavior.
+        Evidence-producing tools also require a selected table used by the query.
 
         Raises:
             UnsafeSQLError: If the SQL is not a single SELECT, fails, or runs
                 longer than the time limit, or violates the selected scope.
         """
         require(0 < max_rows <= MAX_RESULT_ROWS, f"max_rows out of range: {max_rows}")
+        require(not require_dataset or allowed_tables is not None, "dataset evidence needs a scope")
         cleaned = ensure_read_only(sql)
         tree: dict[str, object] | None = None
         with self._lock:
@@ -715,6 +821,10 @@ class DataStore:
             try:
                 if allowed_tables is not None:
                     tree = self._ensure_selected_scope(cleaned, allowed_tables)
+                # Bind only after scope validation. DuckDB excludes unused CTEs
+                # from the required tables, so merely naming a dataset is insufficient.
+                if require_dataset and not self._con.get_table_names(cleaned):
+                    raise UnsafeSQLError("This analysis query must read a selected dataset.")
                 # Ask for one extra row so we can tell the caller the result was cut off.
                 df = self._con.sql(cleaned).limit(max_rows + 1).df()
             except duckdb.InterruptException as exc:
@@ -770,10 +880,15 @@ class DataStore:
         *,
         allowed_tables: Sequence[str] | None = None,
         observed_filters: list[NumericFilter] | None = None,
+        require_dataset: bool = False,
     ) -> QueryPayload:
         """Run one read-only SELECT and return the result in a JSON-ready shape."""
         df, truncated = self.query_df(
-            sql, max_rows, allowed_tables=allowed_tables, observed_filters=observed_filters
+            sql,
+            max_rows,
+            allowed_tables=allowed_tables,
+            observed_filters=observed_filters,
+            require_dataset=require_dataset,
         )
         return QueryPayload(
             columns=[str(c) for c in df.columns],
