@@ -17,9 +17,8 @@ answer. You can inspect the steps it took.
 ## Live Gemini demo
 
 The demo uploads 2,000 synthetic sales records and asks Gemini which region's
-revenue fell most from Q3 to Q4 2025. South had the largest drop at **$96,039.75**.
-The recording shows Gemini correcting a SQL date expression and charting both
-quarters.
+revenue fell most from Q3 to Q4 2025. South revenue fell by **$96,039.75**.
+The recording shows the query's typed date bounds and the grouped bar chart.
 
 ![AI Data Analyst uploads synthetic sales data, compares quarterly revenue with Gemini, and shows the SQL and chart](docs/demo.gif)
 
