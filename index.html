@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="description" content="An interactive replay of a Gemini-powered retail analysis, with a saved SQL trace and live 2D and 3D charts over synthetic data." />
+    <title>AI Data Analyst | Retail analytics walkthrough</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script defer src="demo-data.js"></script>
+    <script defer src="app.js"></script>
+  </head>
+  <body>
+    <main class="shell">
+      <header class="intro">
+        <div class="intro-line">
+          <p class="brand">AI Data Analyst</p>
+          <p class="badge">Interactive replay</p>
+        </div>
+        <h1>When a retail analytics agent should ask before running SQL</h1>
+        <p class="intro-summary">Replay two verified Gemini runs with synthetic retail data. See why the agent asks for a missing field, then inspect the SQL and explore the same records in 2D and 3D.</p>
+      </header>
+
+      <div class="workspace">
+        <section class="panel report" aria-labelledby="report-heading">
+          <h2 id="report-heading">Outdoor return on ad spend</h2>
+          <p class="question" id="replay-question">What was Outdoor return on ad spend?</p>
+          <div class="segmented replay-actions" role="group" aria-label="Dataset for the replay">
+            <button type="button" id="missing-button" aria-pressed="true" aria-controls="replay-output">Missing attribution</button>
+            <button type="button" id="complete-button" aria-pressed="false" aria-controls="replay-output">Supply attribution</button>
+          </div>
+
+          <div class="replay-output" id="replay-output" aria-live="polite" aria-atomic="true">
+            <div class="answer-head">
+              <h3 id="answer-heading">Gemini clarification</h3>
+              <span class="call-count" id="sql-calls"></span>
+            </div>
+            <div class="answer-copy" id="answer-copy"></div>
+            <dl class="metrics" id="metrics" hidden>
+              <div><dt>Ad spend</dt><dd id="spend-metric"></dd></div>
+              <div><dt>Attributed revenue</dt><dd id="attributed-metric"></dd></div>
+              <div><dt>Outdoor ROAS</dt><dd id="roas-metric"></dd></div>
+            </dl>
+            <details class="disclosure" id="sql-panel" hidden>
+              <summary>Inspect the SQL</summary>
+              <pre><code id="saved-sql"></code></pre>
+            </details>
+          </div>
+
+          <details class="disclosure trace">
+            <summary>Where the earlier run went wrong</summary>
+            <p id="failure-copy"></p>
+            <p>The revised app checks for an attribution field before running a ROAS query. Its SQL and chart guardrails also require a query to read a selected dataset before supplying evidence.</p>
+            <details class="disclosure" id="failure-sql-panel" hidden>
+              <summary>Inspect the earlier SQL</summary>
+              <pre><code id="failure-sql"></code></pre>
+            </details>
+          </details>
+        </section>
+
+        <section class="panel visual" aria-labelledby="visual-heading">
+          <div class="visual-head">
+            <div>
+              <h2 id="visual-heading">Explore the complete dataset</h2>
+              <p id="chart-context">Synthetic data · 12 records</p>
+            </div>
+            <div class="segmented mode-actions" role="group" aria-label="Chart view">
+              <button type="button" id="mode-2d" aria-pressed="true" aria-controls="campaign-chart">2D</button>
+              <button type="button" id="mode-3d" aria-pressed="false" aria-controls="campaign-chart">3D</button>
+            </div>
+          </div>
+          <p class="chart-explanation" id="chart-explanation">Ad spend and attributed revenue are plotted on the axes. Color shows total sales revenue.</p>
+          <div id="campaign-chart" class="chart" aria-label="Interactive chart of ad spend, attributed revenue, and total sales revenue"></div>
+          <p class="chart-status" id="chart-status" role="status" hidden></p>
+          <details class="disclosure observations">
+            <summary>View the 12 source records</summary>
+            <div class="table-scroll" role="region" aria-label="Synthetic source records" tabindex="0">
+              <table>
+                <thead>
+                  <tr><th scope="col">Record</th><th scope="col">Category</th><th scope="col">Ad spend</th><th scope="col">Attributed revenue</th><th scope="col">Total sales revenue</th></tr>
+                </thead>
+                <tbody id="chart-rows"></tbody>
+              </table>
+            </div>
+          </details>
+        </section>
+      </div>
+
+      <footer>
+        <p>Analysis replies and SQL are saved from verified runs. The charts update interactively in your browser.</p>
+        <a href="https://github.com/MITRAKER/ai-data-analyst">View project source</a>
+      </footer>
+      <noscript>
+        <p>Gemini asked for ad-attributed revenue before running SQL. With that field supplied, it calculated Outdoor ROAS of 3.058709×. Enable JavaScript to step through the saved analysis and interact with the 2D and 3D charts.</p>
+      </noscript>
+    </main>
+  </body>
+</html>
