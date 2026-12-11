@@ -44,12 +44,13 @@ Where things are:
 | `backend/pyproject.toml`, `backend/uv.lock` | The dependencies, their exact locked versions, and the settings of the Python tools |
 | `frontend/src/` | The web UI (Next.js and TypeScript): the page, its components, and the server routes in `src/app/api/` that pass requests on to the API |
 | `frontend/src/**/*.test.ts(x)`, `frontend/e2e/` | The web UI's unit and component tests (Vitest), and its browser tests (Playwright) |
+| `frontend/demo/` | The demo GIF's recording: a browser test (`make demo`) |
 | `frontend/package.json`, `frontend/package-lock.json` | The web UI's packages and their exact locked versions |
 | `compose.yaml` | Docker Compose: the web UI and the API together |
 | `data/sample_sales.csv` | A sample dataset to try things with |
 | `docs/CODING_STANDARD.md` | The coding standard |
-| `scripts/` | Shell scripts: the smoke tests for the Docker image and for Docker Compose, and the release-notes helper |
-| `.github/` | The CI, release and CodeQL workflows, Dependabot, and the issue and pull request templates |
+| `scripts/` | Shell scripts: the smoke tests for the Docker image and for Docker Compose, the demo recording, and the release-notes helper |
+| `.github/` | The CI, release, CodeQL, Evaluate and Demo workflows, Dependabot, and the issue and pull request templates |
 | `Makefile` | The short commands, such as `make check` (run `make` to list them) |
 | `LEARNING.md` | One lesson for each build step |
 
@@ -241,6 +242,7 @@ A few checks run only in CI.
 | Vitest + coverage | The web UI's unit and component tests pass, with at least 95% coverage of lines, branches and functions | `cd frontend && npm run test:coverage` | A test failed, or new code has no tests. Open `frontend/coverage/index.html` to see what no test reached. |
 | Build and npm audit | The production build works; no locked package has a known vulnerability; every package carries the npm registry's signature | `cd frontend && npm run build && npm audit && npm audit signatures` | The build output names the file. For `npm audit`, upgrade the package (see [Adding a dependency](#adding-a-dependency)). |
 | Playwright | Browser tests in Chromium, on a desktop and a phone screen: asking, Stop, errors, uploads, security headers, and accessibility (axe) | `make web-e2e` (install Chromium first, see [First-time setup](#first-time-setup)) | The test's name says what broke. In CI, the report with a screenshot of each failure is attached to the run. axe names the accessibility rule and the element. |
+| Demo recording | The demo for the README still works: a browser test uploads the sample data, asks a question, checks the answer and the chart, and opens the steps, with the fake API; then ffmpeg makes a GIF of at most 3 MB | `scripts/record-demo.sh --fake` (needs a build, Chromium and ffmpeg; see [LEARNING.md](LEARNING.md), Lesson 5, part 4) | A change to the web UI broke a step of `frontend/demo/demo.spec.ts`, such as a renamed button. The error names the step, and the run keeps a screenshot. |
 | Docker Compose | Both images build and work together: uploads through the web UI's server, the size limit, the missing-key message, the sandbox in the read-only API container, data kept across a restart, and that only the web UI can be reached | `make compose-smoke` (needs Docker) | The script prints the logs of both services. Check `compose.yaml` and the Dockerfiles. |
 
 CI runs the tests on Python 3.12, 3.13, 3.14 and 3.15. Locally, `make test` uses

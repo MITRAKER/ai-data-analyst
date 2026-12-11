@@ -266,6 +266,50 @@ jobs:
           path: frontend/playwright-report/
           retention-days: 7
 
+  # The demo for the README (scripts/record-demo.sh), recorded with the fake API
+  # instead of the real model: no API key, no cost. It checks that the Demo
+  # workflow still works with the web UI as it is now, and keeps the GIF for a
+  # week, to see what a change looks like.
+  demo:
+    name: Demo recording (a dry run with the fake API)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: frontend/.nvmrc
+          package-manager-cache: false
+      - name: Install the packages
+        run: npm ci
+      - name: Install Chromium and ffmpeg
+        run: |
+          npx playwright install --with-deps chromium
+          sudo apt-get install --yes --no-install-recommends ffmpeg
+      - name: Build the app
+        run: npm run build
+      - name: Record the demo with the fake API
+        working-directory: .
+        run: scripts/record-demo.sh --fake
+      - name: Keep the recording
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: demo-dry-run
+          path: |
+            artifacts/demo/demo.gif
+            artifacts/demo/demo.mp4
+            frontend/test-results/demo/
+          if-no-files-found: ignore
+          retention-days: 7
+
   compose:
     name: Docker Compose (web UI and API together)
     runs-on: ubuntu-latest
@@ -285,7 +329,7 @@ jobs:
     # Run even when a job above failed, so this check fails instead of being
     # skipped (GitHub treats a skipped required check as passed).
     if: ${{ always() }}
-    needs: [lint, typecheck, jpl, test, audit, hygiene, docker, web, e2e, compose]
+    needs: [lint, typecheck, jpl, test, audit, hygiene, docker, web, e2e, demo, compose]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

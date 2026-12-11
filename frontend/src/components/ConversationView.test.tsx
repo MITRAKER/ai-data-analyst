@@ -35,6 +35,14 @@ describe("ConversationView", () => {
     expect(view.scrollTop).toBe(1000);
   });
 
+  it("marks each question with how far it got", () => {
+    const answered: Turn = { ...turn(1), status: "answered", answer: "West led." };
+    const failed: Turn = { ...turn(2), status: "failed", error: "No answer." };
+    render(<View turns={[answered, failed, turn(3)]} />);
+    const items = screen.getAllByRole("listitem");
+    expect(items.map((item) => item.dataset.status)).toEqual(["answered", "failed", "running"]);
+  });
+
   it("shows neither the welcome nor the suggestions until the datasets are known", () => {
     const { container } = render(
       <ConversationView banner={null} turns={[]} hasData={null} canAsk={false} onAsk={vi.fn()} />,

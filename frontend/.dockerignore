@@ -8,10 +8,12 @@ coverage/
 test-results/
 playwright-report/
 e2e/
+demo/
 src/test/
 **/*.test.ts
 **/*.test.tsx
 playwright.config.ts
+playwright.demo.config.ts
 vitest.config.mts
 eslint.config.mjs
 .prettierrc.json
