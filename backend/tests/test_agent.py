@@ -86,6 +86,13 @@ def test_agent_runs_tools_and_answers(store: DataStore) -> None:
     # The system prompt is fixed; the datasets and the question are in the first message.
     first = llm.calls[0]
     assert first.system == SYSTEM_PROMPT
+    assert "start-inclusive, end-exclusive range" in first.system
+    assert "DATE '2024-01-01' + INTERVAL '1 month'" in first.system
+    assert (
+        "signed change as later minus earlier, even when asked for the largest drop" in first.system
+    )
+    assert "Central revenue fell by $1,250.00." in first.system
+    assert "Use an unsigned amount after a direction word anywhere in prose" in first.system
     assert first.tools == tool_definitions()
     opening = opening_text(first)
     assert "Table `sales`" in opening

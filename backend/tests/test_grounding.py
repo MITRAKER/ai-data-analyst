@@ -1425,6 +1425,13 @@ def test_an_answer_about_a_fall_is_released_when_the_query_returns_the_change(
         "| West | +$5,844.63 |\n| North | $46,590.54 |"
     )
     assert final(store, CHANGE_SQL, table)["type"] == "answer"
+    prose = (
+        "South's revenue fell by $96,039.75 from Q3 to Q4.\n\nEast fell by $32,527.45. "
+        "West increased by $5,844.63. North increased by $46,590.54."
+    )
+    narrated = final(store, CHANGE_SQL, prose)
+    assert narrated["type"] == "answer"
+    assert narrated["text"] == prose
     flipped = final(store, CHANGE_SQL, table.replace("| $46,590.54", "| -$46,590.54"))
     assert flipped["type"] == "error"
     assert flipped.get("guardrail_code") == "unsupported_numeric_claim"
