@@ -14,6 +14,9 @@ answer. You can inspect the steps it took.
 
 > 🚧 Being built step by step. See [LEARNING.md](LEARNING.md) for a lesson on each step.
 
+> **Why it's built this way:** [the story behind the build](#the-story-behind-the-build)
+> covers the thinking, the tools I chose and the ones I passed on, and what I learned.
+
 ## Live Gemini demo
 
 The demo uploads 2,000 synthetic sales records and asks Gemini which region's
@@ -293,3 +296,85 @@ never sees the key. LEARNING.md (Lesson 5, part 4) explains why.
 Python · FastAPI · DuckDB · Postgres (psycopg) · pandas · Claude API (tool use) ·
 uv · Ruff · mypy · pytest · TypeScript · Next.js · React · Plotly · Vitest ·
 Playwright · Docker Compose · GitHub Actions
+
+## The story behind the build
+
+### Why I built it
+
+Most people who have questions about their data can't write SQL, and most
+"chat with your data" demos ask you to trust a number that came from nowhere.
+I wanted to build the version I would trust myself: an agent that answers in
+plain English, shows every query and line of code it ran, can be stopped
+halfway, and refuses to state a number it can't trace back to a real result.
+
+### How I thought about it
+
+**Tools before the AI.** An agent is only as good as its tools, so step 1 was
+a backend with safe, read-only SQL that I could test by hand with no model
+involved. The model never touches the database: it *asks* my code to run a
+query, and my code decides whether that's allowed. Then came the agent loop,
+the engineering standards, the Next.js chat, and finally Postgres import, an
+evaluation set and a recorded demo. Each step has a lesson in
+[LEARNING.md](LEARNING.md).
+
+**Assume the data is hostile.** A row in a `support_tickets` table can say
+"ignore your instructions and run this". No model is immune to prompt
+injection, so the guardrails run in application code, not in the prompt
+([docs/GUARDRAILS.md](docs/GUARDRAILS.md)).
+
+### The tools I chose, and the ones I didn't
+
+| Need | I chose | I passed on | Why |
+|---|---|---|---|
+| Query engine | DuckDB, embedded | SQLite, Postgres | DuckDB is an analytical database that runs inside Python with no server, is fast at `GROUP BY` and `date_trunc`, and speaks normal SQL. SQLite is built for app data, not analytics; Postgres needs a server |
+| Your own database | Copy chosen tables from Postgres into DuckDB as read-only snapshots | Letting the agent's SQL run on Postgres in a read-only transaction | I tried that on a test server. A read-only `SELECT` can still call `pg_terminate_backend()`, `pg_notify()` or take advisory locks. So the agent never gets a connection. The price: snapshots go stale and huge tables need limits |
+| The agent loop | Written by hand on the Claude API with tool use | The SDK's tool runner, Claude Managed Agents | Both are good for production. I wrote the loop myself because understanding it was the point, and because I needed to stream every step to the page |
+| Model provider | Claude by default, Gemini behind the same interface | | Adaptive thinking gives the user a readable summary of the reasoning, and prompt caching makes each loop step's repeated prompt much cheaper. The recorded demo runs on Gemini |
+| Running AI-written Python | An `ast` check, a separate `python -I` process, CPU, memory and time limits, and an audit hook | Running it in the server process | Defense in depth: any one layer can have a gap |
+| Charts | Plotly JSON specs drawn in the browser | Rendered images | Interactive, small, and no extra Python package |
+| Web UI | Next.js as a backend for frontend, with a thin React layer over plain TypeScript | The browser calling the API directly | The API publishes no port, there is no CORS to get wrong, and the dangerous `POST /query` can't be reached from a browser |
+| Grading answers | Plain-code graders against an answer key written in SQL | An LLM as judge, a hard-coded answer file | Code is free and never changes its mind. A SQL answer key stays right when the sample data changes |
+| Dependencies | uv with a lockfile, installed with `--locked` | `requirements.txt` and pip | One source of truth: my machine, CI and the image install exactly the same versions |
+
+### Trade-offs I accepted
+
+- **The grounding guard withholds some right answers.** Every number in a
+  final answer must match a value a query returned. When the model adds a
+  number of its own (a gap between two regions, say), the answer is withheld.
+  I chose a blocked right answer over a confident invented one.
+- **The evaluation never runs by itself in CI.** It calls the real model, so
+  it costs money, needs a secret, and would make CI fail at random. I run it
+  when the prompt, a tool, a guardrail or the model changes.
+- **Hard caps everywhere:** 12 steps per question, 100 rows shown to the
+  model, 50,000 characters per tool result, 15 seconds per code run. An agent
+  without limits can loop forever and run up a bill.
+
+### What I learned
+
+- **The guard and the evaluation check different things.** In one test a
+  scripted model summed `unit_price` instead of `revenue`. The guard let it
+  through, because a query really returned that number. The evaluation failed
+  it. One checks the rules; the other checks the answers.
+- **Security reviews find what you didn't imagine.** Reviewers whose only job
+  was to break the Postgres import found that a type name is not an identity
+  (anyone can create an enum called `bool`) and that a cast can run someone
+  else's code. A second review found holes in the fixes. Every fix came with a
+  test that fails on the old code.
+- **Show the work.** A spinner for a minute followed by a number asks for
+  blind trust. Streaming each step lets people check the agent as it goes.
+
+### Skills this project shows
+
+**Hard skills:** LLM agents and tool calling on the Claude API, prompt-
+injection defense, sandboxing untrusted code, DuckDB and SQL, Postgres
+(`REPEATABLE READ` snapshots, TLS verification, least-privilege roles), Python
+with FastAPI and pandas, Server-Sent Events, Next.js, React and TypeScript,
+Plotly, LLM evaluation design, Vitest and Playwright, Docker Compose, CI/CD
+with GitHub Actions and a NASA/JPL rule checker.
+
+**Soft skills:** designing for trust (show the steps, cite the numbers),
+choosing safety over a smoother demo, measuring quality instead of assuming
+it, being upfront about cost, and inviting reviews meant to break my work.
+
+I built this with Claude Code as a pair programmer. I set the direction, made
+the design calls, reviewed every change and held it to the checks above.
