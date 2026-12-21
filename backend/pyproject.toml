@@ -22,12 +22,12 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "anthropic>=2.14.0",
+    "anthropic>=2.20.0",
     "certifi>=2026.11.20",
     "duckdb>=2.0.1",
-    "fastapi>=0.165.0",
+    "fastapi>=0.168.0",
     "numpy>=2.5",
-    "pandas>=3.1",
+    "pandas>=3.1.2",
     "psycopg[binary]>=3.3.9",
     "pydantic>=2.14.4",
     "python-multipart>=0.0.34",
@@ -47,15 +47,15 @@ dev = [
     "basedpyright>=1.40.2",
     "check-jsonschema>=0.40.0", # pre-commit: validates the GitHub Actions and Dependabot files
     "detect-secrets>=1.5", # pre-commit: blocks commits that contain keys or passwords
-    "httpx2>=2.16",
+    "httpx2>=2.18.1",
     "mypy>=2.4",
-    "pandas-stubs>=3.1",
+    "pandas-stubs>=3.1.2.261202",
     "pip-audit>=2.10",
     "pre-commit>=4.7",
     "pre-commit-hooks>=6.0", # pre-commit: file hygiene checks
     "pytest>=9.2",
     "pytest-cov>=7.1",
-    "ruff>=0.17.6",
+    "ruff>=0.17.7",
     "shellcheck-py>=0.11", # pre-commit: lints the shell scripts in scripts/
     "zizmor>=1.33.1", # pre-commit: finds security problems in the GitHub Actions files
 ]
